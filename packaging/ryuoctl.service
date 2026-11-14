@@ -1,0 +1,16 @@
+# systemd *user* unit for distribution packages (installed to
+# /usr/lib/systemd/user/). `ryuoctl service install` writes its own copy for
+# per-user installs instead.
+[Unit]
+Description=ASUS ROG Ryuo IV screen telemetry (ryuoctl)
+Documentation=https://github.com/bamr87/ryuoctl
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ryuoctl run
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

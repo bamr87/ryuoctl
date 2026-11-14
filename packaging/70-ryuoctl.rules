@@ -1,0 +1,7 @@
+# ryuoctl: let the locally logged-in user reach the ASUS ROG Ryuo IV screen.
+# Matches on product id 1c76 together with a vendor id; never widen this to
+# vendor 0b05 alone, which also matches the motherboard's Aura LED controller.
+KERNEL=="hidraw*", ATTRS{idVendor}=="0b05", ATTRS{idProduct}=="1c76", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="1c75", ATTRS{idProduct}=="1c76", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="0b05", ATTR{idProduct}=="1c76", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="1c75", ATTR{idProduct}=="1c76", TAG+="uaccess"

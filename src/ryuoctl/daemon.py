@@ -1,0 +1,255 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The keep-alive service: config once, telemetry every second, forever.
+
+The screen holds a host's configuration only while it keeps receiving
+`POST all`; ~10 s of silence and it reverts to the stock standby clip
+(PROTOCOL.md section 10). So this runs as a systemd user service.
+
+It survives unplugs, host suspend and cooler reboots by reconnecting, and it
+re-reads the config file whenever it changes, applying the cheapest command
+that covers the change (brightness / temperature / preset / full config).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import sys
+import time
+from pathlib import Path
+
+from . import config as cfgmod
+from . import proto
+from .device import Device, DeviceError, DeviceGone, find_devices
+from .readouts import Readouts
+from .sensors import Sensors
+
+RECONNECT_DELAY = 3.0
+SETTLE_AFTER_CONFIG = 1.6      # MainActivity rebuilds for ~1.6 s after `config`
+REPLY_WATCHDOG = 20.0          # no reply for this long -> reopen and resend config
+RAINBOW_MAX_PER_SEC = 5        # + 1 telemetry frame stays under ~8 req/s
+
+
+def log(msg: str) -> None:
+    print(msg, file=sys.stderr, flush=True)
+
+
+def state_path() -> Path:
+    base = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/ryuoctl-{os.getuid()}"
+    return Path(base) / "ryuoctl.json"
+
+
+class Daemon:
+    def __init__(self, path: Path | None = None, verbose: bool = False):
+        self.path = path or cfgmod.config_path()
+        self.verbose = verbose
+        self.running = True
+        self.cfg = cfgmod.load(self.path)
+        self._mtime = self._stat()
+        self._build_sources()
+        self.dev: Device | None = None
+        self._last_title: str | None = None
+        self._hue = 0.0
+        self._blink = False
+        self._state: dict = {}
+
+    # ------------------------------------------------------------ setup
+    def _stat(self) -> float:
+        try:
+            return self.path.stat().st_mtime
+        except OSError:
+            return 0.0
+
+    def _build_sources(self) -> None:
+        t = self.cfg["telemetry"]
+        self.sensors = Sensors(gpu=t["gpu"], disk_path=t["disk_path"], cpu_name=t["cpu_name"],
+                               gpu_name=t["gpu_name"], memory_speed=t["memory_speed"])
+        self.readouts = Readouts(self.cfg["readout"])
+        cfgmod.check_fits(self.cfg, self.sensors.cpu_name, self.sensors.gpu_name)
+
+    def _signal(self, signum, _frame) -> None:
+        if signum == signal.SIGHUP:
+            self._mtime = -1            # force a reload on the next tick
+        else:
+            self.running = False
+
+    # ------------------------------------------------------------ state file
+    def _write_state(self, **kw) -> None:
+        self._state.update(kw, pid=os.getpid(), updated=time.time())
+        p = state_path()
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self._state))
+            os.replace(tmp, p)
+        except OSError:
+            pass
+
+    # ------------------------------------------------------------ device
+    def _connect(self) -> Device | None:
+        devs = find_devices()
+        if not devs:
+            return None
+        dev = Device(devs[0])
+        log(f"connected: {dev.info.name} {dev.info.usb_id} on {dev.info.hidraw}")
+        return dev
+
+    def _push_config(self) -> None:
+        payload = cfgmod.config_payload(self.cfg, self.sensors.cpu_name, self.sensors.gpu_name)
+        self.dev.send(proto.POST, proto.RES_CONFIG, payload)
+        self._last_title = self.cfg["screen"]["title_color"]
+        # Keep the session alive during the settle time without touching the UI.
+        time.sleep(SETTLE_AFTER_CONFIG)
+        self.dev.drain()
+        log("configuration applied")
+
+    def _telemetry(self) -> dict:
+        info = self.sensors.sample()
+        info["fans"] = info["fans"] + self.readouts.values()
+        return info
+
+    def _title_color(self, info: dict) -> str | None:
+        s = self.cfg["screen"]
+        if s["color_mode"] == "thermal":
+            src = s["thermal_source"]
+            temp = {"cpu": info["cpu"]["temperature"],
+                    "gpu": info["gpu"]["temperature"]}.get(src) or \
+                max(info["cpu"]["temperature"], info["gpu"]["temperature"])
+            self._blink = not self._blink
+            return proto.thermal_hex(temp, self._blink)
+        return None
+
+    def _preset(self, title: str) -> None:
+        s = self.cfg["screen"]
+        settings = proto.preset_payload(cfgmod.widget_items(self.cfg), title_color=title,
+                                        content_color=s["content_color"])
+        self.dev.send(proto.POST, proto.RES_PRESET, settings)
+        self._last_title = title
+
+    # ------------------------------------------------------------ reload
+    def _maybe_reload(self) -> None:
+        m = self._stat()
+        if m == self._mtime:
+            return
+        self._mtime = m
+        try:
+            new = cfgmod.load(self.path)
+        except (cfgmod.ConfigError, ValueError) as e:
+            log(f"config not reloaded: {e}")
+            return
+        old, self.cfg = self.cfg, new
+        if old["telemetry"] != new["telemetry"] or old["readout"] != new["readout"]:
+            try:
+                self._build_sources()
+            except cfgmod.ConfigError as e:
+                log(f"config not reloaded: {e}")
+                self.cfg = old
+                return
+        so, sn = old["screen"], new["screen"]
+        changed = {k for k in sn if sn[k] != so[k]}
+        log(f"config changed: {', '.join(sorted(changed)) or 'telemetry'}")
+        if not self.dev:
+            return
+        cheap = {"brightness", "unit", "enabled", "widgets", "title_color", "content_color",
+                 "color_mode", "thermal_source", "rainbow_speed"}
+        if changed - cheap or (old["telemetry"]["cpu_name"], old["telemetry"]["gpu_name"]) != \
+                (new["telemetry"]["cpu_name"], new["telemetry"]["gpu_name"]):
+            self._push_config()
+            return
+        if "brightness" in changed:
+            self.dev.send(proto.POST, proto.RES_BRIGHTNESS, {"value": sn["brightness"]})
+        if "unit" in changed:
+            self.dev.send(proto.POST, proto.RES_TEMPERATURE, {"value": sn["unit"]})
+        if "enabled" in changed:
+            self.dev.send(proto.POST, proto.RES_WATERBLOCK_SCREEN, {"enable": sn["enabled"]})
+        if changed & {"widgets", "title_color", "content_color", "color_mode"}:
+            self._preset(sn["title_color"])
+
+    # ------------------------------------------------------------ main loop
+    def _session(self) -> None:
+        self._write_state(connected=True, device=self.dev.info.hidraw)
+        started = time.monotonic()
+        self._push_config()
+        interval = self.cfg["telemetry"]["interval"]
+        next_tick = time.monotonic()
+        while self.running:
+            info = self._telemetry()
+            self.dev.send(proto.POST, proto.RES_ALL, info)
+            if (title := self._title_color(info)) and title != self._last_title:
+                self._preset(title)
+            self.dev.drain()
+            self._write_state(connected=True, device=self.dev.info.hidraw,
+                              telemetry=info, replies=self.dev.replies)
+            if time.monotonic() - (self.dev.last_reply or started) > REPLY_WATCHDOG:
+                # SerialService can crash and restart on the cooler; reopen and resend config
+                raise DeviceGone("device stopped replying")
+            self._maybe_reload()
+            interval = self.cfg["telemetry"]["interval"]
+            next_tick += interval
+            self._idle_until(next_tick)
+            if time.monotonic() - next_tick > interval * 3:   # suspended / stalled
+                next_tick = time.monotonic()
+
+    def _idle_until(self, deadline: float) -> None:
+        s = self.cfg["screen"]
+        while self.running:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return
+            if s["color_mode"] == "rainbow":
+                step = 1 / RAINBOW_MAX_PER_SEC
+                time.sleep(min(step, left))
+                self._hue = (self._hue + float(s["rainbow_speed"]) * step) % 1.0
+                if deadline - time.monotonic() > 0.15:
+                    self._preset(proto.hsv_hex(self._hue))
+                    self.dev.drain()
+            else:
+                time.sleep(min(0.25, left))
+
+    def run(self) -> int:
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(sig, self._signal)
+        log(f"ryuoctl daemon: config {self.path}; CPU {self.sensors.cpu_name!r}; "
+            f"GPU {self.sensors.gpu_name!r}")
+        waiting_logged = False
+        while self.running:
+            try:
+                self.dev = self._connect()
+                if not self.dev:
+                    if not waiting_logged:
+                        log("waiting for the Ryuo IV screen (USB product id 1c76)...")
+                        waiting_logged = True
+                    self._write_state(connected=False)
+                    self._sleep(RECONNECT_DELAY)
+                    self._maybe_reload()
+                    continue
+                waiting_logged = False
+                self._session()
+            except DeviceGone as e:
+                log(f"lost the device: {e}; reconnecting")
+                self._write_state(connected=False)
+                self._sleep(RECONNECT_DELAY)
+            except DeviceError as e:
+                log(f"device error: {e}; retrying")
+                self._sleep(RECONNECT_DELAY)
+            finally:
+                if self.dev and not self.running:
+                    try:
+                        self.dev.send(proto.POST, proto.RES_DISCONN)
+                        log("sent disconn; screen returns to standby")
+                    except DeviceError:
+                        pass
+                if self.dev:
+                    self.dev.close()
+                    self.dev = None
+        try:
+            state_path().unlink()
+        except OSError:
+            pass
+        return 0
+
+    def _sleep(self, secs: float) -> None:
+        end = time.monotonic() + secs
+        while self.running and time.monotonic() < end:
+            time.sleep(0.2)

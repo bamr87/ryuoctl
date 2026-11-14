@@ -1,0 +1,64 @@
+# ryuoctl configuration -- ~/.config/ryuoctl/config.toml
+#
+# Every key is optional; anything you leave out uses the default shown here.
+# The background service re-reads this file within a second of you saving it.
+# `ryuoctl set <key> <value>` edits it for you (but drops comments).
+
+[screen]
+enabled = true            # false turns the panel off
+brightness = 85           # 0-102. The device's 100 is ~98% of full; 102 is the real maximum
+unit = "Celsius"          # "Celsius" | "Fahrenheit" (telemetry is always sent in Celsius)
+
+layout = "full"           # "full" | "split" (1606x1080 main face + 634x1080 side strip)
+
+# Media: bare file names already on the cooler (see `ryuoctl media ls`).
+# Upload with `ryuoctl media add FILE`. .mp4 videos, .gif, and .png/.jpg stills
+# (stills advance after 7 s in a playlist). Empty = black background.
+media = []
+play_mode = "Single"      # exactly "Single" | "Random" | "Cycle" -- case-sensitive on the device
+media2 = []               # split layout only: the side strip
+play_mode2 = "Single"
+
+# Six fixed widget slots, in screen order. "" leaves a slot empty.
+# Built-in items (all confirmed rendering on firmware 1.0.10):
+#   CPU Load, CPU Usage, CPU Temperature, CPU Speed Average, CPU Voltage,
+#   GPU Load, GPU Usage, GPU Temperature, GPU Speed, GPU Power, GPU Voltage,
+#   Memory Utilization, Memory Frequency, Hard Disk Temperature,
+#   Motherboard Temperature, Date&Time
+# Plus "Fan Speed <name>" for any fan `ryuoctl sensors` lists, or any
+# [[readout]] label below.
+# Firmware quirks: "GPU Power" is drawn with a °C unit, and "GPU Usage" shows
+# the same number as "GPU Load".
+widgets = ["CPU Temperature", "GPU Temperature", "CPU Usage", "GPU Usage", "Memory Utilization", "Date&Time"]
+
+title_color = "#E5252B"   # widget labels; #RRGGBB or #AARRGGBB
+content_color = "#FFFFFF" # widget values
+color_mode = "static"     # "static" | "thermal" (labels follow temperature) | "rainbow"
+thermal_source = "max"    # thermal mode: "cpu" | "gpu" | "max"
+rainbow_speed = 0.05      # rainbow mode: hue turns per second
+time_zone = ""            # IANA name for the clock widget, e.g. "America/Denver"; "" = this PC's
+
+[telemetry]
+interval = 1.0            # seconds between updates (0.5-5). The screen reverts after ~10 s of silence
+cpu_name = ""             # "" = detect from /proc/cpuinfo
+gpu_name = ""             # "" = detect from pci.ids
+gpu = "auto"              # "auto" (prefers a discrete card) | "amd" | "intel" | "nvidia" | "none" | "card1"
+disk_path = ""            # disk stats for the filesystem holding this path; "" = your home directory
+memory_speed = 0          # MT/s for "Memory Frequency"; reading it needs root, so set it here
+
+# Custom readouts: any number, under any label, as a widget "Fan Speed <label>".
+# The device always draws the unit as RPM.
+#
+# [[readout]]
+# label = "Pump"
+# source = "hwmon:nct6799/fan2_input"     # hwmon:<chip name>/<file>
+#
+# [[readout]]
+# label = "Coolant"
+# source = "hwmon:asus_ec_sensors/temp6_input"
+# scale = 0.001                           # millidegrees -> degrees
+#
+# [[readout]]
+# label = "Players"
+# source = "command:curl -s http://localhost:8080/players"   # first number printed; cached 5 s
+# every = 10                              # seconds between reads

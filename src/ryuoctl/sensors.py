@@ -1,0 +1,517 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Host telemetry for the screen, read from sysfs/procfs with the stdlib only.
+
+Vendor-neutral: AMD (amdgpu, k10temp, zenpower), Intel (coretemp, i915/xe)
+and NVIDIA (nvidia-smi, if installed). Every reading is optional; anything
+that can't be read is sent as 0, which is what ASUS's own software does.
+
+`root` lets tests point the whole module at a fake filesystem tree.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+def _read(p: Path) -> str | None:
+    try:
+        return p.read_text().strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _num(p: Path) -> float | None:
+    s = _read(p)
+    if s is None:
+        return None
+    try:
+        return float(s.split()[0])
+    except (ValueError, IndexError):
+        return None
+
+
+@dataclass
+class Hwmon:
+    path: Path
+    name: str
+
+    def files(self, prefix: str, suffix: str = "_input"):
+        """[(index, label, path)] for e.g. temp*_input, sorted by index."""
+        out = []
+        for f in self.path.glob(f"{prefix}*{suffix}"):
+            m = re.fullmatch(rf"{prefix}(\d+){suffix}", f.name)
+            if not m:
+                continue
+            idx = int(m.group(1))
+            label = _read(self.path / f"{prefix}{idx}_label") or ""
+            out.append((idx, label, f))
+        return sorted(out)
+
+    def find(self, prefix: str, *labels: str, suffix: str = "_input") -> Path | None:
+        """First file whose label matches one of `labels` (case-insensitive), in order given."""
+        files = self.files(prefix, suffix)
+        for want in labels:
+            for _, label, f in files:
+                if label.lower() == want.lower():
+                    return f
+        return None
+
+    def first(self, prefix: str, suffix: str = "_input") -> Path | None:
+        files = self.files(prefix, suffix)
+        return files[0][2] if files else None
+
+
+@dataclass
+class Gpu:
+    vendor: str            # amd | intel | nvidia
+    name: str
+    device: Path | None    # PCI device dir (sysfs), None for nvidia-smi
+    hwmon: Hwmon | None
+    discrete: bool
+
+
+PCI_VENDORS = {"0x1002": "amd", "0x8086": "intel", "0x10de": "nvidia"}
+
+
+class Sensors:
+    def __init__(self, root: str | Path = "/", *, gpu: str = "auto",
+                 disk_path: str = "", cpu_name: str = "", gpu_name: str = "",
+                 memory_speed: int = 0, use_nvidia_smi: bool = True):
+        self.root = Path(root)
+        self.disk_path = disk_path or (str(Path.home()) if root == "/" else "/")
+        self.memory_speed = memory_speed
+        self._prev: dict[str, tuple[float, ...]] = {}
+        self.hwmons = self._scan_hwmon()
+        self.cpu_name = cpu_name or self._cpu_model()
+        self.gpu = self._pick_gpu(gpu, use_nvidia_smi)
+        self.gpu_name = gpu_name or (self.gpu.name if self.gpu else "")
+        self._disk_block = self._block_for(self.disk_path)
+
+    # ------------------------------------------------------------ discovery
+    def _p(self, path: str) -> Path:
+        return self.root / path.lstrip("/")
+
+    def _scan_hwmon(self) -> list[Hwmon]:
+        out = []
+        for h in sorted(self._p("/sys/class/hwmon").glob("hwmon*"),
+                        key=lambda p: int(re.sub(r"\D", "", p.name) or 0)):
+            name = _read(h / "name")
+            if name:
+                out.append(Hwmon(h, name))
+        return out
+
+    def hwmon(self, *names: str) -> Hwmon | None:
+        for n in names:
+            for h in self.hwmons:
+                if h.name == n:
+                    return h
+        return None
+
+    def _cpu_model(self) -> str:
+        info = _read(self._p("/proc/cpuinfo")) or ""
+        m = re.search(r"^model name\s*:\s*(.+)$", info, re.M)
+        if not m:
+            return ""
+        name = re.sub(r"\s+", " ", m.group(1))
+        name = re.sub(r"\s*\d+-Core Processor$", "", name)
+        return name.replace("(R)", "").replace("(TM)", "").strip()
+
+    def _pci_name(self, vendor: str, device: str) -> str:
+        """Device name from pci.ids, e.g. 'Navi 48 [Radeon RX 9070/9070 XT/9070 GRE]'."""
+        v, d = vendor.lower().removeprefix("0x"), device.lower().removeprefix("0x")
+        for cand in ("/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids", "/usr/share/pci.ids"):
+            path = self._p(cand)
+            if not path.exists():
+                continue
+            in_vendor = False
+            try:
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    for line in fh:
+                        if not line.strip() or line.startswith("#"):
+                            continue
+                        if not line.startswith("\t"):
+                            if in_vendor:
+                                break
+                            in_vendor = line[:4].lower() == v
+                        elif in_vendor and not line.startswith("\t\t") and line[1:5].lower() == d:
+                            return line[5:].strip()
+            except OSError:
+                continue
+        return ""
+
+    @staticmethod
+    def _pretty_gpu(vendor: str, raw: str) -> str:
+        # 'Navi 48 [Radeon RX 9070/9070 XT/9070 GRE]' -> 'Radeon RX 9070/9070 XT/9070 GRE'
+        m = re.search(r"\[(.+)\]", raw)
+        name = m.group(1) if m else raw
+        prefix = {"amd": "AMD ", "intel": "Intel ", "nvidia": "NVIDIA "}.get(vendor, "")
+        return (prefix + name).strip() if name else ""
+
+    def _pick_gpu(self, want: str, use_nvidia_smi: bool) -> Gpu | None:
+        if want == "none":
+            return None
+        cands: list[Gpu] = []
+        seen = set()
+        for card in sorted(self._p("/sys/class/drm").glob("card[0-9]*")):
+            if not re.fullmatch(r"card\d+", card.name):
+                continue
+            dev = (card / "device")
+            vendor = PCI_VENDORS.get(_read(dev / "vendor") or "")
+            if not vendor:
+                continue
+            key = dev.resolve()
+            if key in seen:
+                continue
+            seen.add(key)
+            hw = None
+            for h in sorted(dev.glob("hwmon/hwmon*")):
+                name = _read(h / "name")
+                if name:
+                    hw = Hwmon(h, name)
+            vram = _num(dev / "mem_info_vram_total") or 0
+            if vendor == "amd":
+                discrete = vram > 2 * 1024 ** 3
+            elif vendor == "intel":
+                discrete = (_read(dev / "boot_vga") == "1" and vram > 0) or "xe" == (hw.name if hw else "")
+            else:
+                discrete = True
+            raw = self._pci_name(_read(dev / "vendor") or "", _read(dev / "device") or "")
+            cands.append(Gpu(vendor, self._pretty_gpu(vendor, raw), dev, hw, discrete))
+        if want not in ("auto", "amd", "intel", "nvidia"):
+            # explicit card, e.g. "card1"
+            for g in cands:
+                if g.device and g.device.parent.name == want:
+                    return g
+        if want in ("amd", "intel", "nvidia"):
+            cands = [g for g in cands if g.vendor == want]
+        if any(g.vendor == "nvidia" for g in cands) and use_nvidia_smi and shutil.which("nvidia-smi"):
+            nv = next(g for g in cands if g.vendor == "nvidia")
+            return Gpu("nvidia", nv.name, nv.device, nv.hwmon, True)
+        cands = [g for g in cands if g.vendor != "nvidia"] or cands
+        cands.sort(key=lambda g: (not g.discrete, g.vendor != "amd"))
+        return cands[0] if cands else None
+
+    def _block_for(self, path: str) -> str | None:
+        """Kernel name of the whole disk holding `path`, e.g. 'nvme0n1'."""
+        if self.root != Path("/"):
+            return _read(self._p("/ryuoctl-test-disk"))   # tests set this
+        real = None
+        try:
+            st = os.stat(path)
+            cand = Path(f"/sys/dev/block/{os.major(st.st_dev)}:{os.minor(st.st_dev)}")
+            if cand.exists():
+                real = cand.resolve()
+        except OSError:
+            return None
+        if real is None:
+            # btrfs/overlay report an anonymous device; ask mountinfo for the source
+            src = self._mount_source(os.path.realpath(path))
+            if src and src.startswith("/dev/"):
+                cand = Path("/sys/class/block") / Path(os.path.realpath(src)).name
+                if cand.exists():
+                    real = cand.resolve()
+        if real is None:
+            return None
+        if (real / "partition").exists():
+            real = real.parent
+        # dm/luks/lvm: follow slaves down to a physical disk
+        for _ in range(4):
+            slaves = sorted((real / "slaves").glob("*")) if (real / "slaves").exists() else []
+            if not slaves:
+                break
+            real = slaves[0].resolve()
+            if (real / "partition").exists():
+                real = real.parent
+        return real.name or None
+
+    @staticmethod
+    def _mount_source(path: str) -> str | None:
+        best, src = "", None
+        try:
+            with open("/proc/self/mountinfo") as fh:
+                for line in fh:
+                    pre, _, post = line.partition(" - ")
+                    mnt = pre.split()[4].replace("\\040", " ")
+                    if (path == mnt or path.startswith(mnt.rstrip("/") + "/")) and len(mnt) >= len(best):
+                        best, src = mnt, post.split()[1]
+        except (OSError, IndexError):
+            return None
+        return src
+
+    # ------------------------------------------------------------ rates
+    def _rate(self, key: str, *values: float) -> tuple[float, ...] | None:
+        """Per-second deltas since the previous call with the same key."""
+        now = time.monotonic()
+        prev = self._prev.get(key)
+        self._prev[key] = (now, *values)
+        if not prev:
+            return None
+        dt = now - prev[0]
+        if dt <= 0:
+            return None
+        return tuple((v - p) / dt for v, p in zip(values, prev[1:]))
+
+    # ------------------------------------------------------------ CPU
+    def cpu(self) -> dict:
+        out = {"load": 0, "temperature": 0, "temperaturePackage": 0,
+               "speedAverage": 0, "power": 0, "voltage": 0, "usage": 0}
+        stat = _read(self._p("/proc/stat")) or ""
+        m = re.match(r"cpu\s+(.+)", stat)
+        if m:
+            f = [float(x) for x in m.group(1).split()]
+            idle = f[3] + (f[4] if len(f) > 4 else 0)
+            total = sum(f[:8])
+            prev = self._prev.get("cpu")
+            self._prev["cpu"] = (idle, total)
+            if prev and total > prev[1]:
+                busy = 1 - (idle - prev[0]) / (total - prev[1])
+                out["load"] = out["usage"] = round(max(0.0, min(1.0, busy)) * 100)
+        temp, pkg = self._cpu_temps()
+        out["temperature"], out["temperaturePackage"] = temp, pkg
+        freqs = [_num(f) for f in self._p("/sys/devices/system/cpu").glob("cpu[0-9]*/cpufreq/scaling_cur_freq")]
+        freqs = [x for x in freqs if x]
+        if freqs:
+            out["speedAverage"] = round(sum(freqs) / len(freqs) / 1000)
+        out["power"] = self._cpu_power()
+        out["voltage"] = self._cpu_voltage()
+        return out
+
+    def _cpu_temps(self) -> tuple[int, int]:
+        h = self.hwmon("k10temp")
+        if h:
+            pkg = h.find("temp", "Tctl", "Tdie") or h.first("temp")
+            ccds = [_num(f) for _, lbl, f in h.files("temp") if lbl.startswith("Tccd")]
+            ccds = [c for c in ccds if c]
+            p = (_num(pkg) or 0) / 1000 if pkg else 0
+            core = max(ccds) / 1000 if ccds else p
+            return round(core), round(p)
+        h = self.hwmon("zenpower")
+        if h:
+            p = (_num(h.find("temp", "Tdie", "Tctl") or h.first("temp")) or 0) / 1000
+            return round(p), round(p)
+        h = self.hwmon("coretemp")
+        if h:
+            pkg = h.find("temp", "Package id 0")
+            cores = [_num(f) for _, lbl, f in h.files("temp") if lbl.startswith("Core")]
+            cores = [c for c in cores if c]
+            p = (_num(pkg) or 0) / 1000 if pkg else 0
+            core = max(cores) / 1000 if cores else p
+            return round(core), round(p or core)
+        h = self.hwmon("cpu_thermal", "acpitz")
+        if h and (f := h.first("temp")):
+            t = (_num(f) or 0) / 1000
+            return round(t), round(t)
+        return 0, 0
+
+    def _cpu_power(self) -> float:
+        h = self.hwmon("zenpower")
+        if h and (f := h.find("power", "SVI2_P_Core")):
+            return round((_num(f) or 0) / 1e6, 1)
+        # RAPL (Intel and AMD). Root-only on most kernels since CVE-2020-8694.
+        e = self._p("/sys/class/powercap/intel-rapl:0/energy_uj")
+        v = _num(e)
+        if v is not None:
+            r = self._rate("rapl", v)
+            if r and r[0] >= 0:
+                return round(r[0] / 1e6, 1)
+        return 0
+
+    def _cpu_voltage(self) -> float:
+        for h in self.hwmons:
+            f = h.find("in", "Vcore", "CPU Core", "VDDCR_CPU", "SVI2_Core", "vddcr_cpu")
+            if f:
+                v = _num(f)
+                if v:
+                    return round(v / 1000, 3)
+        return 0
+
+    # ------------------------------------------------------------ GPU
+    def gpu_stats(self) -> dict:
+        out = {"hasDedicated": bool(self.gpu and self.gpu.discrete), "load": 0,
+               "temperature": 0, "fan": 0, "speed": 0, "power": 0, "voltage": 0}
+        g = self.gpu
+        if not g:
+            return out
+        if g.vendor == "nvidia":
+            return self._nvidia(out)
+        busy = _num(g.device / "gpu_busy_percent") if g.device else None
+        if busy is not None:
+            out["load"] = round(busy)
+        h = g.hwmon
+        if h:
+            t = h.find("temp", "junction", "edge") or h.first("temp")
+            if t:
+                out["temperature"] = round((_num(t) or 0) / 1000)
+            p = h.first("power", "_average") or h.first("power", "_input")
+            if p:
+                out["power"] = round((_num(p) or 0) / 1e6)
+            elif (e := h.first("energy", "_input")) is not None:     # i915 / xe
+                r = self._rate("gpu-energy", _num(e) or 0)
+                if r:
+                    out["power"] = round(r[0] / 1e6)
+            f = h.find("freq", "sclk") or h.first("freq")
+            if f:
+                out["speed"] = round((_num(f) or 0) / 1e6)
+            v = h.find("in", "vddgfx") or h.first("in")
+            if v:
+                out["voltage"] = round((_num(v) or 0) / 1000, 3)
+            fan = h.first("fan")
+            if fan:
+                out["fan"] = round(_num(fan) or 0)
+        if g.vendor == "intel" and not out["speed"] and g.device:
+            card = next(iter(sorted((g.device / "drm").glob("card*"))), None)
+            if card:
+                out["speed"] = round(_num(card / "gt_act_freq_mhz") or _num(card / "gt_cur_freq_mhz") or 0)
+        return out
+
+    def _nvidia(self, out: dict) -> dict:
+        try:
+            r = subprocess.run(
+                ["nvidia-smi", "--query-gpu=utilization.gpu,temperature.gpu,fan.speed,"
+                 "clocks.gr,power.draw", "--format=csv,noheader,nounits", "-i", "0"],
+                capture_output=True, text=True, timeout=2)
+            vals = [v.strip() for v in r.stdout.splitlines()[0].split(",")]
+        except (OSError, subprocess.SubprocessError, IndexError):
+            return out
+
+        def n(s):
+            try:
+                return float(s)
+            except ValueError:
+                return 0.0
+        out.update(load=round(n(vals[0])), temperature=round(n(vals[1])),
+                   fan=round(n(vals[2])), speed=round(n(vals[3])), power=round(n(vals[4])))
+        return out
+
+    # ------------------------------------------------------------ memory/disk/net
+    def memory(self) -> dict:
+        info = _read(self._p("/proc/meminfo")) or ""
+        kv = {k: int(v.split()[0]) for k, v in re.findall(r"^(\w+):\s+(\d+ ?\w*)", info, re.M)}
+        total = kv.get("MemTotal", 0) // 1024
+        avail = kv.get("MemAvailable", kv.get("MemFree", 0)) // 1024
+        used = max(0, total - avail)
+        temps = []
+        for h in self.hwmons:
+            if h.name in ("spd5118", "jc42") and (f := h.first("temp")):
+                if (t := _num(f)):
+                    temps.append(t / 1000)
+        return {"total": total, "used": used,
+                "load": round(used * 100 / total) if total else 0,
+                "temperature": round(max(temps)) if temps else 0,
+                "speed": self.memory_speed}
+
+    def disk(self) -> dict:
+        out = {"total": 0, "used": 0, "load": 0, "activity": 0, "temperature": 0,
+               "readSpeed": 0, "writeSpeed": 0}
+        try:
+            st = os.statvfs(self._p(self.disk_path) if self.root != Path("/") else self.disk_path)
+            total = st.f_blocks * st.f_frsize
+            free = st.f_bavail * st.f_frsize
+            out["total"] = round(total / 1e9)
+            out["used"] = round((total - free) / 1e9)
+            out["load"] = round((total - free) * 100 / total) if total else 0
+        except OSError:
+            pass
+        blk = self._disk_block
+        if not blk:
+            return out
+        dev = self._p(f"/sys/block/{blk}/device")
+        for h in sorted(list(dev.glob("hwmon/hwmon*")) + list(dev.glob("hwmon*"))):
+            f = Hwmon(h, _read(h / "name") or "").find("temp", "Composite") or Hwmon(h, "").first("temp")
+            if f and (t := _num(f)):
+                out["temperature"] = round(t / 1000)
+                break
+        stat = _read(self._p(f"/sys/block/{blk}/stat"))
+        if stat:
+            f = [float(x) for x in stat.split()]
+            r = self._rate("disk", f[2], f[6], f[9])       # sectors read, written, io_ticks ms
+            if r:
+                out["readSpeed"] = round(r[0] * 512 / 1024)
+                out["writeSpeed"] = round(r[1] * 512 / 1024)
+                out["activity"] = round(min(100.0, r[2] / 10))
+        return out
+
+    def network(self) -> dict:
+        text = _read(self._p("/proc/net/dev")) or ""
+        rx = tx = 0.0
+        for line in text.splitlines()[2:]:
+            name, _, data = line.partition(":")
+            name = name.strip()
+            if name == "lo" or name.startswith(("veth", "docker", "br-", "virbr")):
+                continue
+            f = data.split()
+            if len(f) >= 9:
+                rx += float(f[0])
+                tx += float(f[8])
+        r = self._rate("net", rx, tx)
+        if not r:
+            return {"upload": 0, "download": 0}
+        return {"upload": max(0, round(r[1] / 1024)), "download": max(0, round(r[0] / 1024))}
+
+    # ------------------------------------------------------------ board
+    def motherboard(self) -> dict:
+        temp = chipset = 0
+        h = self.hwmon("asus_ec_sensors")
+        if h:
+            if (f := h.find("temp", "Motherboard")):
+                temp = round((_num(f) or 0) / 1000)
+            if (f := h.find("temp", "Chipset")):
+                chipset = round((_num(f) or 0) / 1000)
+        if not temp:
+            for h in self.hwmons:
+                if h.name.startswith(("nct6", "it87", "it86", "w83")):
+                    f = h.find("temp", "SYSTIN", "Motherboard", "MB Temp", "System")
+                    if f and (t := _num(f)):
+                        temp = round(t / 1000)
+                        break
+        if not temp and (h := self.hwmon("acpitz")) and (f := h.first("temp")):
+            temp = round((_num(f) or 0) / 1000)
+        return {"temperature": temp, "chipsetTemperature": chipset}
+
+    def fans(self) -> list[dict]:
+        """Every hwmon fan on the board, named after its label (or 'chip fanN')."""
+        out = []
+        gpu_hw = self.gpu.hwmon.path.resolve() if self.gpu and self.gpu.hwmon else None
+        for h in self.hwmons:
+            if gpu_hw and h.path.resolve() == gpu_hw:
+                continue
+            for idx, label, f in h.files("fan"):
+                v = _num(f)
+                if v is None:
+                    continue
+                name = label or f"{h.name} fan{idx}"
+                out.append({"onBoard": True, "name": name, "value": round(v)})
+        return out
+
+    # ------------------------------------------------------------ all
+    def sample(self) -> dict:
+        return {
+            "network": self.network(),
+            "memory": self.memory(),
+            "cpu": self.cpu(),
+            "gpu": self.gpu_stats(),
+            "disk": self.disk(),
+            "fans": self.fans(),
+            "motherboard": self.motherboard(),
+            "timestamp": int(time.time() * 1000),
+        }
+
+    def describe(self) -> dict:
+        """What was detected, for `ryuoctl sensors`."""
+        return {
+            "cpu": self.cpu_name,
+            "cpu_sensor": next((h.name for h in self.hwmons
+                                if h.name in ("k10temp", "zenpower", "coretemp")), None),
+            "gpu": self.gpu_name,
+            "gpu_vendor": self.gpu.vendor if self.gpu else None,
+            "gpu_device": str(self.gpu.device.resolve()) if self.gpu and self.gpu.device else None,
+            "gpu_discrete": self.gpu.discrete if self.gpu else None,
+            "disk": self._disk_block,
+            "hwmon": [h.name for h in self.hwmons],
+        }

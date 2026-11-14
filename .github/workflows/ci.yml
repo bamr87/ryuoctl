@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        python: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Unit tests (no hardware)
+        run: PYTHONPATH=src python -W error::ResourceWarning -m unittest discover -s tests -t . -v
+      - name: Build single-file app
+        run: scripts/build-pyz.sh && python dist/ryuoctl.pyz --version && python dist/ryuoctl.pyz about
+      - name: Build wheel
+        run: python -m pip install build && python -m build
+      - name: Shellcheck
+        if: matrix.python == '3.14'
+        run: shellcheck install.sh scripts/*.sh
