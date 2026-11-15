@@ -46,6 +46,13 @@ gpu = "auto"              # "auto" (prefers a discrete card) | "amd" | "intel" |
 disk_path = ""            # disk stats for the filesystem holding this path; "" = your home directory
 memory_speed = 0          # MT/s for "Memory Frequency"; reading it needs root, so set it here
 
+[dash]
+# A live dashboard drawn by ryuoctl over the whole panel. It needs adb, and
+# while it runs it covers the ASUS widgets above.
+enabled = false
+fps = 20                  # 5-60; 20 uses about 30% of one of the cooler's four cores
+accent = ""               # label colour; "" = screen.title_color
+
 # Custom readouts: any number, under any label, as a widget "Fan Speed <label>".
 # The device always draws the unit as RPM.
 #

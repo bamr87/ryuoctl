@@ -374,20 +374,67 @@ class Sensors:
         try:
             r = subprocess.run(
                 ["nvidia-smi", "--query-gpu=utilization.gpu,temperature.gpu,fan.speed,"
-                 "clocks.gr,power.draw", "--format=csv,noheader,nounits", "-i", "0"],
+                 "clocks.gr,power.draw,memory.used,memory.total,power.limit",
+                 "--format=csv,noheader,nounits", "-i", "0"],
                 capture_output=True, text=True, timeout=2)
             vals = [v.strip() for v in r.stdout.splitlines()[0].split(",")]
         except (OSError, subprocess.SubprocessError, IndexError):
             return out
 
-        def n(s):
+        def n(i):
             try:
-                return float(s)
-            except ValueError:
+                return float(vals[i])
+            except (ValueError, IndexError):
                 return 0.0
-        out.update(load=round(n(vals[0])), temperature=round(n(vals[1])),
-                   fan=round(n(vals[2])), speed=round(n(vals[3])), power=round(n(vals[4])))
+        out.update(load=round(n(0)), temperature=round(n(1)),
+                   fan=round(n(2)), speed=round(n(3)), power=round(n(4)))
+        self._nv_extra = {"vramUsed": round(n(5)), "vramTotal": round(n(6)),
+                          "gpuPowerCap": round(n(7))}
         return out
+
+    # ------------------------------------------------------------ dashboard extras
+    def cores(self) -> list[int]:
+        """Per-thread usage % from /proc/stat (needs two calls for a delta)."""
+        out = []
+        prev = self._prev.get("cores", {})
+        cur = {}
+        for line in (_read(self._p("/proc/stat")) or "").splitlines():
+            m = re.match(r"(cpu\d+)\s+(.+)", line)
+            if not m:
+                continue
+            f = [float(x) for x in m.group(2).split()]
+            idle, total = f[3] + (f[4] if len(f) > 4 else 0), sum(f[:8])
+            cur[m.group(1)] = (idle, total)
+            p = prev.get(m.group(1))
+            if p and total > p[1]:
+                out.append(round(max(0.0, min(1.0, 1 - (idle - p[0]) / (total - p[1]))) * 100))
+            else:
+                out.append(0)
+        self._prev["cores"] = cur
+        return out
+
+    def gpu_extra(self) -> dict:
+        """VRAM used/total in MB and the board power limit in W, where readable."""
+        g = self.gpu
+        if not g:
+            return {}
+        if g.vendor == "nvidia":
+            return dict(getattr(self, "_nv_extra", {}))
+        out = {}
+        if g.device:
+            used, total = _num(g.device / "mem_info_vram_used"), _num(g.device / "mem_info_vram_total")
+            if total:
+                out["vramUsed"] = round((used or 0) / 1024 ** 2)
+                out["vramTotal"] = round(total / 1024 ** 2)
+        if g.hwmon and (cap := _num(g.hwmon.path / "power1_cap")):
+            out["gpuPowerCap"] = round(cap / 1e6)
+        return out
+
+    def uptime(self) -> int:
+        try:
+            return int(float((_read(self._p("/proc/uptime")) or "0").split()[0]))
+        except ValueError:
+            return 0
 
     # ------------------------------------------------------------ memory/disk/net
     def memory(self) -> dict:

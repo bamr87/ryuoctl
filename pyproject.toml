@@ -35,3 +35,6 @@ version = { attr = "ryuoctl.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+ryuoctl = ["assets/*.jar"]

@@ -14,6 +14,10 @@ It is licensed GPL-3.0-or-later with this additional term under section 7(b) of 
 
 ryuoctl displays this attribution in `ryuoctl about`. Keep it there, and keep the header of `proto.py`, if you redistribute or modify ryuoctl.
 
+## Acknowledgement: ryuo-display by shorti1996
+
+The way the dashboard reaches the panel follows the stream receiver in <https://github.com/shorti1996/ryuo-display> (GPL-3.0-or-later): an `app_process` program on the cooler that puts a SurfaceControl layer on layer stack 0 above HomeUI. ryuoctl's `android/RyuoDash.java` is its own code. It copies no source from that project.
+
 ## Trademarks
 
 ASUS, ROG and Ryuo are trademarks of ASUSTeK Computer Inc. ryuoctl is not affiliated with or endorsed by ASUS or Baiyi.

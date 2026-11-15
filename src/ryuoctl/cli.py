@@ -29,6 +29,8 @@ Credits
   Protocol research and the wire-format module (ryuoctl/proto.py) by
   FoxPodZ (foxpodz.de) -- https://github.com/foxpodz/ryuo-iv-screen
   Used under GPL-3.0-or-later with the section 7(b) attribution term.
+  The dashboard's app_process overlay technique follows shorti1996's
+  ryuo-display -- https://github.com/shorti1996/ryuo-display
 
 Not affiliated with or endorsed by ASUS or Baiyi. ROG and Ryuo are trademarks
 of ASUSTeK Computer Inc.
@@ -77,6 +79,8 @@ SET_KEYS = {
     "gpu-name": ("telemetry", "gpu_name", str),
     "disk-path": ("telemetry", "disk_path", str),
     "memory-speed": ("telemetry", "memory_speed", int),
+    "dash-fps": ("dash", "fps", int),
+    "dash-accent": ("dash", "accent", str),
 }
 
 
@@ -157,6 +161,10 @@ def cmd_status(a) -> int:
               f"{'connected' if st.get('connected') else 'waiting for device'}")
     else:
         print("service    not running")
+    dash_on = cfgmod.load()["dash"]["enabled"]
+    print(f"dashboard  {'on' if dash_on else 'off'}"
+          + (f" ({'running on the cooler' if st and st.get('dash') else 'not running yet'})"
+             if dash_on else " (`ryuoctl dash on` for the live dashboard)"))
     if shutil.which("systemctl"):
         en = _systemctl("is-enabled", "ryuoctl.service").stdout.strip() or "not installed"
         print(f"systemd    ryuoctl.service: {en}")
@@ -275,6 +283,25 @@ def cmd_screen(a) -> int:
     cfg = cfgmod.load()
     cfg["screen"]["enabled"] = a.state == "on"
     return _save_and_notify(cfg)
+
+
+def cmd_dash(a) -> int:
+    cfg = cfgmod.load()
+    if a.state == "status":
+        st = _daemon_state()
+        print(f"dashboard {'enabled' if cfg['dash']['enabled'] else 'disabled'}, "
+              f"{cfg['dash']['fps']} fps; "
+              f"{'running on the cooler' if st and st.get('dash') else 'not running'}")
+        return 0
+    if a.state == "on":
+        from .media import find_adb
+        if not find_adb():
+            return err("the dashboard needs adb (Android platform-tools); see `ryuoctl media --help`")
+    cfg["dash"]["enabled"] = a.state == "on"
+    rc = _save_and_notify(cfg)
+    if rc == 0 and a.state == "on":
+        print("the dashboard takes a few seconds to start; `ryuoctl service logs` shows progress")
+    return rc
 
 
 def cmd_widgets(a) -> int:
@@ -458,6 +485,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("screen", help="turn the screen on or off")
     s.add_argument("state", choices=["on", "off"])
     s.set_defaults(fn=cmd_screen)
+    s = sub.add_parser("dash", help="live dashboard drawn by ryuoctl: on | off | status")
+    s.add_argument("state", choices=["on", "off", "status"])
+    s.set_defaults(fn=cmd_dash)
     s = sub.add_parser("widgets", help="list widget items, or set the six slots")
     s.add_argument("items", nargs="*")
     s.set_defaults(fn=cmd_widgets)

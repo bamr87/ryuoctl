@@ -31,6 +31,7 @@ def amd_gpu(root, card, dev_id, vram, pci):
     write(dev / "device", dev_id)
     write(dev / "mem_info_vram_total", str(vram))
     write(dev / "gpu_busy_percent", "37")
+    write(dev / "mem_info_vram_used", str(4 * 1024 ** 3))
     link(root / f"sys/class/drm/{card}/device", dev)
     return dev
 
@@ -40,7 +41,9 @@ class FakeAmdBox(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         r = self.root = Path(self.tmp.name)
         write(r / "proc/cpuinfo", "model name\t: AMD Ryzen 9 9950X3D 16-Core Processor\n")
-        write(r / "proc/stat", "cpu  100 0 100 800 0 0 0 0 0 0\n")
+        write(r / "proc/stat", "cpu  100 0 100 800 0 0 0 0 0 0\n"
+                               "cpu0 50 0 50 400 0 0 0 0 0 0\ncpu1 50 0 50 400 0 0 0 0 0 0\n")
+        write(r / "proc/uptime", "112233.45 900000.00\n")
         write(r / "proc/meminfo", "MemTotal: 65536000 kB\nMemAvailable: 49152000 kB\n")
         write(r / "proc/net/dev", "h1\nh2\n  lo: 999 0 0 0 0 0 0 0 999 0\n eth0: 1024 0 0 0 0 0 0 0 2048 0\n")
         write(r / "usr/share/hwdata/pci.ids", PCI_IDS)
@@ -54,7 +57,7 @@ class FakeAmdBox(unittest.TestCase):
                                "temp2_input": 61000, "temp2_label": "junction",
                                "power1_average": 213000000, "freq1_input": 2450000000,
                                "freq1_label": "sclk", "in0_input": 1050, "in0_label": "vddgfx",
-                               "fan1_input": 1200}, dgpu)
+                               "fan1_input": 1200, "power1_cap": 304000000}, dgpu)
         hwmon(r, 3, "nct6799", {"fan1_input": 900, "fan1_label": "CPU", "fan2_input": 2900,
                                 "temp1_input": 33000, "temp1_label": "SYSTIN"})
         hwmon(r, 4, "spd5118", {"temp1_input": 36250})
@@ -95,6 +98,14 @@ class FakeAmdBox(unittest.TestCase):
                                   "motherboard", "timestamp"})
         self.assertEqual(set(s["cpu"]), {"load", "temperature", "temperaturePackage",
                                          "speedAverage", "power", "voltage", "usage"})
+
+    def test_dashboard_extras(self):
+        self.s.cores()
+        write(self.root / "proc/stat", "cpu  150 0 150 900 0 0 0 0 0 0\n"
+                                       "cpu0 100 0 100 400 0 0 0 0 0 0\ncpu1 50 0 50 500 0 0 0 0 0 0\n")
+        self.assertEqual(self.s.cores(), [100, 0])
+        self.assertEqual(self.s.gpu_extra(), {"vramUsed": 4096, "vramTotal": 16384, "gpuPowerCap": 304})
+        self.assertEqual(self.s.uptime(), 112233)
 
     def test_gpu_none(self):
         self.assertIsNone(Sensors(self.root, gpu="none").gpu)

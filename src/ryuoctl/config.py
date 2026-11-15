@@ -51,6 +51,11 @@ DEFAULTS: dict = {
         "disk_path": "",                  # "" = your home directory's disk
         "memory_speed": 0,                # MT/s; needs root to detect, so set it by hand
     },
+    "dash": {
+        "enabled": False,                 # live dashboard drawn by ryuoctl (needs adb)
+        "fps": 20,                        # 5-60
+        "accent": "",                     # "" = screen.title_color
+    },
     # [[readout]] label = "Pump"  source = "hwmon:nct6799/fan2_input"  scale = 1
     "readout": [],
 }
@@ -87,7 +92,7 @@ def validate(cfg: dict) -> dict:
     unknown = set(cfg) - set(DEFAULTS)
     if unknown:
         raise ConfigError(f"unknown section(s): {', '.join(sorted(unknown))}")
-    for sec in ("screen", "telemetry"):
+    for sec in ("screen", "telemetry", "dash"):
         bad = set(cfg[sec]) - set(DEFAULTS[sec])
         if bad:
             raise ConfigError(f"unknown key(s) in [{sec}]: {', '.join(sorted(bad))}")
@@ -121,6 +126,13 @@ def validate(cfg: dict) -> dict:
         raise ConfigError(f"screen.thermal_source must be one of {THERMAL_SOURCES}")
     if not isinstance(t["interval"], (int, float)) or not 0.5 <= t["interval"] <= 5:
         raise ConfigError("telemetry.interval must be between 0.5 and 5 seconds")
+    d = cfg["dash"]
+    if not isinstance(d["enabled"], bool):
+        raise ConfigError("dash.enabled must be true or false")
+    if not isinstance(d["fps"], int) or not 5 <= d["fps"] <= 60:
+        raise ConfigError("dash.fps must be an integer 5-60")
+    if d["accent"] and not HEX.match(d["accent"]):
+        raise ConfigError("dash.accent must be #RRGGBB, #AARRGGBB or empty")
     for r in cfg["readout"]:
         if not isinstance(r, dict) or not r.get("label") or not r.get("source"):
             raise ConfigError("each [[readout]] needs a label and a source")
@@ -158,7 +170,7 @@ def _val(v) -> str:
 def dumps(cfg: dict) -> str:
     lines = ["# ryuoctl configuration. Every key is documented in",
              "# https://github.com/bamr87/ryuoctl/blob/main/config.example.toml", ""]
-    for sec in ("screen", "telemetry"):
+    for sec in ("screen", "telemetry", "dash"):
         lines.append(f"[{sec}]")
         for k, v in cfg[sec].items():
             lines.append(f"{k} = {_val(v)}")

@@ -29,3 +29,29 @@ jobs:
       - name: Shellcheck
         if: matrix.python == '3.14'
         run: shellcheck install.sh scripts/*.sh
+
+  renderer:
+    # Proves android/RyuoDash.java still compiles to the dex jar ryuoctl ships.
+    # (The committed jar is what gets released; rebuild it with
+    # scripts/build-dash.sh whenever the Java changes.)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Fetch d8 and android.jar (API 33)
+        run: |
+          mkdir -p "$RUNNER_TEMP/android"
+          v=$(curl -fsSL https://dl.google.com/android/maven2/com/android/tools/r8/maven-metadata.xml \
+              | grep -oP '(?<=<version>)[0-9]+\.[0-9]+\.[0-9]+(?=</version>)' | sort -V | tail -1)
+          curl -fsSL -o "$RUNNER_TEMP/android/r8.jar" "https://dl.google.com/android/maven2/com/android/tools/r8/$v/r8-$v.jar"
+          curl -fsSL -o "$RUNNER_TEMP/platform.zip" https://dl.google.com/android/repository/platform-33_r02.zip
+          unzip -j -o "$RUNNER_TEMP/platform.zip" '*/android.jar' -d "$RUNNER_TEMP/android"
+      - name: Build renderer
+        env:
+          R8_JAR: ${{ runner.temp }}/android/r8.jar
+          ANDROID_JAR: ${{ runner.temp }}/android/android.jar
+        run: scripts/build-dash.sh && unzip -l src/ryuoctl/assets/ryuoctl-dash.jar

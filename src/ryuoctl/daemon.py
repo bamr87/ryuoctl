@@ -21,14 +21,23 @@ from pathlib import Path
 
 from . import config as cfgmod
 from . import proto
+from .dash import Dash, DashError
 from .device import Device, DeviceError, DeviceGone, find_devices
 from .readouts import Readouts
 from .sensors import Sensors
 
 RECONNECT_DELAY = 3.0
 SETTLE_AFTER_CONFIG = 1.6      # MainActivity rebuilds for ~1.6 s after `config`
+# HomeUI only clears its standby screen ("hindStandby") on its reconnect path,
+# which it takes only when data arrives after a few seconds of host silence.
+# A `config` sent soon after a `disconn` (any service restart) is applied but
+# leaves standby.mp4 running, and every loop of that clip wipes the widgets
+# again (~17 s). Measured on fw 1.0.10: a 3 s gap is not enough, 6 s always is.
+# So every session starts with this much silence, whatever state it finds.
+RESET_SILENCE = 8.0
 REPLY_WATCHDOG = 20.0          # no reply for this long -> reopen and resend config
 RAINBOW_MAX_PER_SEC = 5        # + 1 telemetry frame stays under ~8 req/s
+DASH_RETRY = 30.0              # seconds between attempts to (re)start the dashboard
 
 
 def log(msg: str) -> None:
@@ -53,6 +62,9 @@ class Daemon:
         self._hue = 0.0
         self._blink = False
         self._state: dict = {}
+        self.dash: Dash | None = None
+        self._dash_fps = 0
+        self._dash_retry_at = 0.0
 
     # ------------------------------------------------------------ setup
     def _stat(self) -> float:
@@ -120,6 +132,57 @@ class Daemon:
             return proto.thermal_hex(temp, self._blink)
         return None
 
+    # ------------------------------------------------------------ dashboard
+    def _dash_payload(self, info: dict) -> dict:
+        s, d = self.cfg["screen"], self.cfg["dash"]
+        extra = {
+            "cpuName": self.sensors.cpu_name, "gpuName": self.sensors.gpu_name,
+            "tz": s["time_zone"] or proto._local_tz(),
+            "fahrenheit": s["unit"] == "Fahrenheit",
+            "accent": d["accent"] or s["title_color"],
+            "cores": self.sensors.cores(),
+            "host": os.uname().nodename,
+            "uptime": self.sensors.uptime(),
+        }
+        extra.update(self.sensors.gpu_extra())
+        return dict(info, dash=extra)
+
+    def _dash_tick(self, info: dict) -> None:
+        want = self.cfg["dash"]["enabled"]
+        fps = self.cfg["dash"]["fps"]
+        if self.dash and (not want or fps != self._dash_fps or not self.dash.alive()):
+            if want and not self.dash.alive():
+                log("dashboard stopped on the cooler; restarting")
+                self._dash_retry_at = time.monotonic() + 3
+            self._stop_dash()
+        if not want:
+            return
+        if not self.dash:
+            if time.monotonic() < self._dash_retry_at:
+                return
+            dash = Dash(self.dev.info.serial or None, fps, log=log)
+            try:
+                dash.start()
+            except DashError as e:
+                log(f"dashboard unavailable: {e}; retrying in {DASH_RETRY:.0f} s")
+                self._dash_retry_at = time.monotonic() + DASH_RETRY
+                return
+            self.dash, self._dash_fps = dash, fps
+        try:
+            self.dash.send(self._dash_payload(info))
+        except DashError as e:
+            log(f"dashboard: {e}")
+            self._stop_dash()
+            self._dash_retry_at = time.monotonic() + 3
+
+    def _stop_dash(self) -> None:
+        if self.dash:
+            try:
+                self.dash.stop()
+            finally:
+                self.dash = None
+                log("dashboard stopped")
+
     def _preset(self, title: str) -> None:
         s = self.cfg["screen"]
         settings = proto.preset_payload(cfgmod.widget_items(self.cfg), title_color=title,
@@ -169,6 +232,11 @@ class Daemon:
     # ------------------------------------------------------------ main loop
     def _session(self) -> None:
         self._write_state(connected=True, device=self.dev.info.hidraw)
+        log(f"resetting the screen session ({RESET_SILENCE:.0f} s of silence)")
+        self._sleep(RESET_SILENCE)
+        if not self.running:
+            return
+        self.dev.drain()
         started = time.monotonic()
         self._push_config()
         interval = self.cfg["telemetry"]["interval"]
@@ -179,8 +247,10 @@ class Daemon:
             if (title := self._title_color(info)) and title != self._last_title:
                 self._preset(title)
             self.dev.drain()
+            self._dash_tick(info)
             self._write_state(connected=True, device=self.dev.info.hidraw,
-                              telemetry=info, replies=self.dev.replies)
+                              telemetry=info, replies=self.dev.replies,
+                              dash=bool(self.dash and self.dash.alive()))
             if time.monotonic() - (self.dev.last_reply or started) > REPLY_WATCHDOG:
                 # SerialService can crash and restart on the cooler; reopen and resend config
                 raise DeviceGone("device stopped replying")
@@ -234,6 +304,7 @@ class Daemon:
                 log(f"device error: {e}; retrying")
                 self._sleep(RECONNECT_DELAY)
             finally:
+                self._stop_dash()
                 if self.dev and not self.running:
                     try:
                         self.dev.send(proto.POST, proto.RES_DISCONN)

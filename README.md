@@ -2,8 +2,9 @@
 
 Control the **ASUS ROG Ryuo IV** cooler's 6.67" AMOLED screen from Linux without ASUS software. ryuoctl shows live CPU, GPU, RAM, disk and fan readings on the screen, along with your own colours, brightness setting, layout, images and videos.
 
-![Live telemetry over a custom video](docs/img/media.png)
+![The live dashboard](docs/img/dashboard.png)
 
+- **A live dashboard** fills the whole panel: CPU and GPU ring gauges coloured by temperature, 2-minute usage and temperature graphs, per-thread load bars, VRAM and GPU power against the card's limit, memory, disk, network graphs, sensors and a clock (`ryuoctl dash on`).
 - **Live telemetry** from the kernel's own sensors. AMD, Intel and NVIDIA are supported. On a desktop with integrated graphics, ryuoctl picks the discrete card.
 - **Six widget slots** using any item the screen can render, including the ones ASUS's Info Hub never offers: GPU Power, Memory Utilization, Memory Frequency and disk temperature.
 - **Custom readouts.** Put any number on the screen under your own label, read from a hwmon sensor, a file or a command.
@@ -56,6 +57,22 @@ All settings live in `~/.config/ryuoctl/config.toml`. Every key is documented in
 
 ![Thermal colour mode](docs/img/thermal.png)
 
+## The live dashboard
+
+The ASUS screen has only six fixed text widgets, and it caches background images, so it can't show live graphics. The dashboard gets around that:
+
+```bash
+ryuoctl dash on          # and `off`; needs adb (see below)
+ryuoctl set dash-fps 30  # default 20 (about 30% of one of the cooler's four cores)
+ryuoctl set dash-accent "#00E5FF"
+```
+
+ryuoctl copies a 16 KB renderer to the cooler's temporary folder and runs it with Android's `app_process`. Nothing is installed, and a cooler reboot removes it. The renderer draws its own layer above the ASUS UI at a steady frame rate, from about 1 KB/s of telemetry. Values glide toward each new reading, and the history graphs scroll smoothly.
+
+The layer is shown only while telemetry keeps arriving. If ryuoctl stops, or you run `ryuoctl dash off`, the panel goes back to the ASUS screen and its widgets, which keep running underneath the whole time. To protect the AMOLED from burn-in, the whole layout slowly drifts a few pixels in an orbit, on a black background.
+
+![Widgets over a custom video, without the dashboard](docs/img/media.png)
+
 ## Your own images and videos
 
 The screen has no working upload over USB HID, so files go onto it with **adb**. The screen is a small Android device inside the cooler. Install adb with your distribution's `android-tools` package, or unzip Google's [platform-tools](https://dl.google.com/android/repository/platform-tools-latest-linux.zip) into `~/.local/opt/`.
@@ -94,18 +111,19 @@ Then add `"Fan Speed Pump"` to `widgets`. `ryuoctl widgets` lists every item ava
 | Symptom | Fix |
 | --- | --- |
 | `NO PERMISSION` in `ryuoctl status` | Install the udev rule: `ryuoctl udev-rule --raw \| sudo tee /etc/udev/rules.d/70-ryuoctl.rules && sudo udevadm control --reload && sudo udevadm trigger`. SteamOS and most desktop sessions already grant access. |
-| Screen goes back to the ASUS animation | Nothing is feeding it. The screen reverts after about 10 seconds without telemetry. Check `ryuoctl service status` and `ryuoctl service logs`. |
+| Screen goes back to the ASUS animation | Nothing is feeding it. The screen reverts after about 10 seconds without telemetry. Check `ryuoctl service status` and `ryuoctl service logs`. Expect about 8 seconds of the ASUS animation every time the service starts: it deliberately stays silent first so the firmware resets its session cleanly. |
 | No fans or motherboard temperature | Your board's sensor driver isn't loaded. On ASUS boards try `asus_ec_sensors` or `nct6775` (`sudo modprobe nct6775`). |
 | Black screen after choosing media | The file isn't on the cooler (`ryuoctl media ls`), or it's an H.264 video wider than 1920 px. Upload it through `ryuoctl media add`, which converts it. |
 | `GPU Power` shows °C | This is a bug in the cooler's firmware. The number is watts. |
 | Widgets vanish for 2 seconds every ~5 minutes | This is the firmware's burn-in protection for the AMOLED, and it is intended. |
 | Windows/Armoury Crate on the same PC | Don't run both. Each one sends its own configuration. |
+| Dashboard doesn't appear | Run `ryuoctl status` and `ryuoctl service logs`. The dashboard needs adb to see the cooler (`adb devices` lists it as `cm16`). ryuoctl retries every 30 seconds. |
 
 ## Safety
 
 ryuoctl sends only commands that have been tested on hardware. It cannot send the firmware-update, rotate or pump commands, and every frame passes through an encoder that cannot produce the malformed frames known to crash the cooler's service.
 
-The cooler's adb is an unauthenticated **root** shell. ryuoctl uses it only to `push` files into `/sdcard/pcMedia/`. Leave the system partition alone, because there is no recovery path if it breaks.
+The cooler's adb is an unauthenticated **root** shell. ryuoctl uses it to push media into `/sdcard/pcMedia/` and, for the dashboard, to copy its renderer to `/data/local/tmp/` and run it. It never remounts or changes the system partition. Leave that partition alone, because there is no recovery path if it breaks.
 
 Tested on firmware **V1.0.10** (hardware V1.1). Other firmware should work, since the device is matched by product id `1c76` under either vendor id, but it hasn't been tested. Please open an issue with your `ryuoctl info` output.
 
@@ -120,6 +138,7 @@ The screen is a Rockchip RK3562 running Android 13. It talks to the PC as a USB 
 | `sensors.py` | sysfs/procfs telemetry |
 | `daemon.py` | The keep-alive service |
 | `media.py` | ffmpeg conversion and adb upload |
+| `dash.py` + `android/RyuoDash.java` | The live dashboard: adb lifecycle on the PC, and the renderer on the cooler (shipped as `assets/ryuoctl-dash.jar`) |
 | `config.py`, `cli.py` | TOML config and the `ryuoctl` command |
 
 ## Development
@@ -128,12 +147,13 @@ The screen is a Rockchip RK3562 running Android 13. It talks to the PC as a USB 
 PYTHONPATH=src python3 -m unittest discover -s tests -t .   # no hardware needed
 PYTHONPATH=src python3 -m ryuoctl status                    # against a real cooler
 scripts/build-pyz.sh                                        # dist/ryuoctl.pyz
+scripts/build-dash.sh                                       # rebuild the renderer jar (JDK + d8 + android.jar)
 ```
 
 ## Credits and licence
 
 GPL-3.0-or-later. Protocol research and `proto.py` by **FoxPodZ (foxpodz.de)**: <https://github.com/foxpodz/ryuo-iv-screen>. See [NOTICE.md](NOTICE.md); `ryuoctl about` shows the same credits.
 
-See also [shorti1996/ryuo-display](https://github.com/shorti1996/ryuo-display), a fuller desktop app with a web UI, tray icon and second-monitor mode.
+The dashboard layer technique (an `app_process` SurfaceControl layer on the cooler) follows the stream receiver in [shorti1996/ryuo-display](https://github.com/shorti1996/ryuo-display). That project is a fuller desktop app with a web UI, tray icon and second-monitor mode.
 
 ASUS, ROG and Ryuo are trademarks of ASUSTeK Computer Inc. This project is not affiliated with ASUS or Baiyi.
