@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0 — 2026-11-29
+
+- Desktop app (`ryuoctl-gui`, GTK 4 + libadwaita), packaged as the Flatpak `io.github.bamr87.Ryuoctl` together with the command line, adb (built from source) and the background service. Pages: Monitor, Status (a screenshot of the panel over adb, live readings, the service switch and log, device and firmware), Screen, Widgets (with custom readouts), Media (upload with conversion progress, playlists, delete), Dashboard, and Sensors and Telemetry. Changes are saved to the same `config.toml`, and the app follows edits made with the command line.
+- The app manages its own systemd user unit, `ryuoctl-flatpak.service`, through systemd's D-Bus API, so the screen is fed in SteamOS Game Mode too. It can take over from the command line's `ryuoctl.service`.
+- The service's state now lives in `$XDG_RUNTIME_DIR/ryuoctl/` (`state.json`, `service.lock`, `service.log`). The service holds an exclusive lock while it runs, so a second service waits instead of fighting over the screen, and `ryuoctl status` works across the host and the Flatpak. `ryuoctl service logs` falls back to `service.log` where there is no journal.
+- Monitor page in the app: btop-style live graphs of CPU (usage and temperature, a bar per thread), GPU (usage, temperature, VRAM, power against the limit), memory (cache, swap), network and disk, sampled by the app every 0.25-2 s. `Sensors.memory_detail()` adds cache and swap figures; nothing new is sent to the screen.
+- Prometheus metrics (`[metrics]`, `ryuoctl set metrics on`): the background service serves http://127.0.0.1:9787/metrics with CPU, per-thread, GPU, VRAM, memory, swap, disk and network counters, board temperatures, fans, readouts and the screen's state. `monitoring/` has a Prometheus + Grafana stack (loopback only, 2 s scrape) and a generated Grafana dashboard that imports into any Grafana. The app's Sensors and Telemetry dialog has the switch.
+- `ryuoctl stop` asks this install's running service to stop and waits. The app's unit uses it as `ExecStop=` with `flatpak run --die-with-parent`, because systemd's SIGTERM never reaches a service inside a Flatpak sandbox.
+- `media.convert()` reports progress to a callback; `media.screencap()` returns a PNG of the panel.
+
 ## 0.2.0 — 2026-11-14
 
 - Live dashboard (`ryuoctl dash on`): a renderer that runs on the cooler through `app_process` and draws its own full-panel layer. It shows CPU and GPU ring gauges, 2-minute usage and temperature graphs, per-thread load, VRAM and GPU power against the card's limit, memory, disk, network graphs, sensors, host name, uptime and a clock. Values are interpolated, the layout drifts to protect against burn-in, and the panel falls back to the ASUS screen if the dashboard stops.

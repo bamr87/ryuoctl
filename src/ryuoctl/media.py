@@ -4,8 +4,8 @@
 There is no working upload over HID (PROTOCOL.md section 4, `transport`), so
 files go on with `adb push` into /sdcard/pcMedia/. The cooler's adb is an
 unauthenticated *root* shell; this module only ever runs `adb push` to that one
-directory plus a read-only `adb get-state`, and refuses names with a path in
-them.
+directory, plus the read-only `adb get-state` and `adb exec-out screencap`, and
+refuses names with a path in them.
 
 Videos are re-encoded with ffmpeg to HEVC at the panel's native size, because
 the decoder black-screens H.264 above 1920 px wide (PROTOCOL.md section 7).
@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 from . import proto
@@ -77,9 +78,29 @@ def safe_name(name: str) -> str:
     return proto.check_media_name(out)
 
 
+def _duration(src: Path) -> float:
+    """Length of a video in seconds, or 0 if ffprobe can't tell."""
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        return 0.0
+    try:
+        r = subprocess.run([ffprobe, "-v", "error", "-show_entries", "format=duration",
+                            "-of", "default=nw=1:nk=1", str(src)],
+                           capture_output=True, text=True, timeout=30)
+        return max(0.0, float(r.stdout.strip() or 0))
+    except (subprocess.SubprocessError, ValueError, OSError):
+        return 0.0
+
+
 def convert(src: Path, target: str = "full", *, codec: str = "libx265",
-            crf: int = 24, out_dir: Path | None = None) -> Path:
-    """Re-encode a video for the panel. Returns the new file's path."""
+            crf: int = 24, out_dir: Path | None = None,
+            progress: Callable[[float], None] | None = None) -> Path:
+    """Re-encode a video for the panel. Returns the new file's path.
+
+    `progress`, if given, is called with the fraction done (0-1) as ffmpeg
+    works, or with -1 when the length is unknown; ffmpeg's own progress line
+    is printed only when there is no callback.
+    """
     if target not in SIZES:
         raise MediaError(f"target must be one of {list(SIZES)}")
     ffmpeg = shutil.which("ffmpeg")
@@ -90,26 +111,39 @@ def convert(src: Path, target: str = "full", *, codec: str = "libx265",
     dst = out_dir / (Path(safe_name(src.name)).stem + ".mp4")
     vf = (f"scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,"
           f"setsar=1,crop={w}:{h}")
-    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-stats", "-y", "-i", str(src),
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(src),
            "-vf", vf, "-c:v", codec]
     if codec == "libx265":
         cmd += ["-crf", str(crf), "-preset", "medium", "-x265-params", "log-level=error"]
     cmd += ["-tag:v", "hvc1", "-pix_fmt", "yuv420p", "-maxrate", "8M", "-bufsize", "16M",
             "-movflags", "+faststart", "-an", str(dst)]
-    r = subprocess.run(cmd)
-    if r.returncode != 0 or not dst.exists():
-        raise MediaError(f"ffmpeg failed converting {src}")
+    if progress is None:
+        r = subprocess.run(cmd[:4] + ["-stats"] + cmd[4:])
+        rc, detail = r.returncode, ""
+    else:
+        total = _duration(src)
+        proc = subprocess.Popen(cmd[:4] + ["-nostats", "-progress", "pipe:1"] + cmd[4:],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        for line in proc.stdout:
+            key, _, val = line.strip().partition("=")
+            if key == "out_time_us" and val.isdigit():
+                progress(min(1.0, int(val) / 1e6 / total) if total else -1)
+        detail = proc.stderr.read().strip()
+        rc = proc.wait()
+    if rc != 0 or not dst.exists():
+        raise MediaError(f"ffmpeg failed converting {src.name}" + (f": {detail}" if detail else ""))
     return dst
 
 
-def prepare(src: Path, target: str = "full", convert_video: bool = True) -> tuple[Path, str]:
+def prepare(src: Path, target: str = "full", convert_video: bool = True,
+            progress: Callable[[float], None] | None = None) -> tuple[Path, str]:
     """(local file to push, device file name)."""
     if not src.is_file():
         raise MediaError(f"{src}: no such file")
     ext = src.suffix.lower()
     if ext in VIDEO_EXT:
         if convert_video:
-            out = convert(src, target)
+            out = convert(src, target, progress=progress)
             return out, out.name
         if ext != ".mp4":
             raise MediaError("the device plays .mp4 only; drop --no-convert to re-encode")
@@ -119,12 +153,28 @@ def prepare(src: Path, target: str = "full", convert_video: bool = True) -> tupl
     raise MediaError(f"unsupported file type {ext!r}")
 
 
-def push(local: Path, name: str, serial: str | None = None) -> None:
+def screencap(serial: str | None = None, timeout: float = 15) -> bytes:
+    """A PNG of what the panel shows right now (read-only)."""
+    try:
+        r = subprocess.run(_adb(serial) + ["exec-out", "screencap", "-p"],
+                           capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        raise MediaError("the cooler took too long to take a screenshot") from e
+    if r.returncode != 0 or not r.stdout.startswith(b"\x89PNG"):
+        msg = r.stderr.decode(errors="replace").strip() or "no image came back"
+        raise MediaError(f"screenshot failed: {msg}")
+    return r.stdout
+
+
+def push(local: Path, name: str, serial: str | None = None, quiet: bool = False) -> None:
+    """Copy a prepared file into /sdcard/pcMedia/ on the cooler."""
     proto.check_media_name(name)
     state = adb_state(serial)
     if state != "device":
         raise MediaError(f"the cooler is not reachable over adb (state: {state}). "
                          f"Check `adb devices`; it shows up as 'cm16'.")
-    r = subprocess.run(_adb(serial) + ["push", str(local), DEVICE_DIR + name])
+    r = subprocess.run(_adb(serial) + ["push", str(local), DEVICE_DIR + name],
+                       stdout=subprocess.DEVNULL if quiet else None, stderr=subprocess.PIPE, text=True)
     if r.returncode != 0:
-        raise MediaError(f"adb push failed for {name}")
+        detail = r.stderr.strip()
+        raise MediaError(f"adb push failed for {name}" + (f": {detail}" if detail else ""))

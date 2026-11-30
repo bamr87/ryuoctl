@@ -56,6 +56,10 @@ DEFAULTS: dict = {
         "fps": 20,                        # 5-60
         "accent": "",                     # "" = screen.title_color
     },
+    "metrics": {
+        "enabled": False,                 # Prometheus metrics at http://<listen>/metrics
+        "listen": "127.0.0.1:9787",       # host:port; keep it on loopback unless you mean it
+    },
     # [[readout]] label = "Pump"  source = "hwmon:nct6799/fan2_input"  scale = 1
     "readout": [],
 }
@@ -64,7 +68,13 @@ READOUT_SOURCES = ("hwmon:", "file:", "command:")
 
 
 def config_dir() -> Path:
-    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    # Inside the Flatpak, XDG_CONFIG_HOME is the app's private ~/.var/app/<id>/config.
+    # The app is granted the host's ~/.config/ryuoctl instead, so the desktop app,
+    # its background service and the command line all edit one file.
+    if os.environ.get("FLATPAK_ID"):
+        base = os.environ.get("HOST_XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    else:
+        base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
     return Path(base) / "ryuoctl"
 
 
@@ -92,7 +102,7 @@ def validate(cfg: dict) -> dict:
     unknown = set(cfg) - set(DEFAULTS)
     if unknown:
         raise ConfigError(f"unknown section(s): {', '.join(sorted(unknown))}")
-    for sec in ("screen", "telemetry", "dash"):
+    for sec in ("screen", "telemetry", "dash", "metrics"):
         bad = set(cfg[sec]) - set(DEFAULTS[sec])
         if bad:
             raise ConfigError(f"unknown key(s) in [{sec}]: {', '.join(sorted(bad))}")
@@ -133,6 +143,13 @@ def validate(cfg: dict) -> dict:
         raise ConfigError("dash.fps must be an integer 5-60")
     if d["accent"] and not HEX.match(d["accent"]):
         raise ConfigError("dash.accent must be #RRGGBB, #AARRGGBB or empty")
+    mt = cfg["metrics"]
+    if not isinstance(mt["enabled"], bool):
+        raise ConfigError("metrics.enabled must be true or false")
+    try:
+        parse_listen(mt["listen"])
+    except ValueError as e:
+        raise ConfigError(f"metrics.listen: {e}") from e
     for r in cfg["readout"]:
         if not isinstance(r, dict) or not r.get("label") or not r.get("source"):
             raise ConfigError("each [[readout]] needs a label and a source")
@@ -141,6 +158,17 @@ def validate(cfg: dict) -> dict:
         if len("Fan Speed " + r["label"]) > 60:
             raise ConfigError(f"readout label {r['label']!r} is too long")
     return cfg
+
+
+def parse_listen(value: str) -> tuple[str, int]:
+    """'127.0.0.1:9787', '[::1]:9787' or ':9787' (all interfaces) -> (host, port)."""
+    if not isinstance(value, str) or ":" not in value:
+        raise ValueError(f"expected host:port, got {value!r}")
+    host, _, port = value.rpartition(":")
+    host = host.strip("[]")
+    if not port.isdigit() or not 0 < int(port) < 65536:
+        raise ValueError(f"bad port in {value!r}")
+    return host, int(port)
 
 
 def load(path: Path | None = None) -> dict:
@@ -170,7 +198,7 @@ def _val(v) -> str:
 def dumps(cfg: dict) -> str:
     lines = ["# ryuoctl configuration. Every key is documented in",
              "# https://github.com/bamr87/ryuoctl/blob/main/config.example.toml", ""]
-    for sec in ("screen", "telemetry", "dash"):
+    for sec in ("screen", "telemetry", "dash", "metrics"):
         lines.append(f"[{sec}]")
         for k, v in cfg[sec].items():
             lines.append(f"{k} = {_val(v)}")

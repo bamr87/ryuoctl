@@ -15,6 +15,7 @@ from pathlib import Path
 from . import __version__
 from . import config as cfgmod
 from . import proto
+from . import runtime
 from .device import Device, DeviceError, DeviceGone, find_devices
 
 ABOUT = f"""ryuoctl {__version__} -- Linux control for the ASUS ROG Ryuo IV cooler screen
@@ -51,6 +52,9 @@ RestartSec=5
 WantedBy=default.target
 """
 
+# The unit the desktop app (Flatpak) installs for its own background service.
+FLATPAK_UNIT = "ryuoctl-flatpak.service"
+
 UDEV_RULE = """# ryuoctl: let the locally logged-in user reach the ASUS ROG Ryuo IV screen.
 # Matches on product id 1c76 together with a vendor id; never widen this to
 # vendor 0b05 alone, which also matches the motherboard's Aura LED controller.
@@ -81,7 +85,18 @@ SET_KEYS = {
     "memory-speed": ("telemetry", "memory_speed", int),
     "dash-fps": ("dash", "fps", int),
     "dash-accent": ("dash", "accent", str),
+    "metrics": ("metrics", "enabled", lambda v: _bool(v)),
+    "metrics-listen": ("metrics", "listen", str),
 }
+
+
+def _bool(v: str) -> bool:
+    v = v.strip().lower()
+    if v in ("on", "true", "yes", "1"):
+        return True
+    if v in ("off", "false", "no", "0"):
+        return False
+    raise ValueError(v)
 
 
 def err(msg: str) -> int:
@@ -98,16 +113,7 @@ def _open() -> Device:
 
 
 def _daemon_state() -> dict | None:
-    from .daemon import state_path
-    try:
-        st = json.loads(state_path().read_text())
-    except (OSError, ValueError):
-        return None
-    try:
-        os.kill(int(st.get("pid", 0)), 0)
-    except (OSError, ValueError):
-        return None
-    return st
+    return runtime.read_state()
 
 
 def _systemctl(*args: str, check: bool = False) -> subprocess.CompletedProcess:
@@ -157,7 +163,8 @@ def cmd_status(a) -> int:
         ok = False
     st = _daemon_state()
     if st:
-        print(f"service    running (pid {st['pid']}), "
+        where = "Flatpak app's service" if st.get("flatpak") else f"pid {st.get('pid', '?')}"
+        print(f"service    running ({where}), "
               f"{'connected' if st.get('connected') else 'waiting for device'}")
     else:
         print("service    not running")
@@ -166,8 +173,13 @@ def cmd_status(a) -> int:
           + (f" ({'running on the cooler' if st and st.get('dash') else 'not running yet'})"
              if dash_on else " (`ryuoctl dash on` for the live dashboard)"))
     if shutil.which("systemctl"):
-        en = _systemctl("is-enabled", "ryuoctl.service").stdout.strip() or "not installed"
-        print(f"systemd    ryuoctl.service: {en}")
+        for unit in ("ryuoctl.service", FLATPAK_UNIT):
+            en = _systemctl("is-enabled", unit).stdout.strip() or "not installed"
+            if en == "not-found":
+                en = "not installed"
+            if unit == FLATPAK_UNIT and en == "not installed":
+                continue
+            print(f"systemd    {unit}: {en}")
     from .media import find_adb, adb_state
     adb = find_adb()
     if adb:
@@ -237,6 +249,17 @@ def cmd_run(a) -> int:
         return Daemon(verbose=a.verbose).run()
     except cfgmod.ConfigError as e:
         return err(str(e))
+
+
+def cmd_stop(a) -> int:
+    result = runtime.stop_service(a.timeout)
+    if result == "not-running":
+        print("no service from this install is driving the screen")
+        return 0
+    if result == "stopped":
+        print("stopped")
+        return 0
+    return err(f"the service did not stop within {a.timeout:.0f} s")
 
 
 def cmd_init(a) -> int:
@@ -410,6 +433,9 @@ def _exec_start() -> str:
 def cmd_service(a) -> int:
     unit_dir = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd/user"
     unit = unit_dir / "ryuoctl.service"
+    if runtime.in_flatpak():
+        return err("inside the Flatpak, turn the background service on and off in the app "
+                   "(Status page); `ryuoctl status` shows whether it runs")
     if not shutil.which("systemctl"):
         return err("systemctl not found; run `ryuoctl run` from your session's autostart instead")
     if a.action == "install":
@@ -436,7 +462,11 @@ def cmd_service(a) -> int:
     if a.action in ("start", "stop", "restart", "status"):
         return subprocess.call(["systemctl", "--user", a.action, "ryuoctl.service"])
     if a.action == "logs":
-        return subprocess.call(["journalctl", "--user", "-u", "ryuoctl", "-n", "50", "--no-pager"])
+        if shutil.which("journalctl"):
+            return subprocess.call(["journalctl", "--user", "-u", "ryuoctl", "-u", FLATPAK_UNIT,
+                                    "-n", "50", "--no-pager"])
+        print("\n".join(runtime.tail_log(50)))
+        return 0
     return 1
 
 
@@ -472,6 +502,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("run", help="run the keep-alive service in the foreground")
     s.add_argument("-v", "--verbose", action="store_true")
     s.set_defaults(fn=cmd_run)
+    s = sub.add_parser("stop", help="ask this install's running service to stop, and wait")
+    s.add_argument("--timeout", type=float, default=15.0)
+    s.set_defaults(fn=cmd_stop)
     s = sub.add_parser("init", help="write a default config file")
     s.add_argument("--force", action="store_true")
     s.set_defaults(fn=cmd_init)

@@ -15,6 +15,7 @@ keywords = ["asus", "rog", "ryuo", "aio", "cooler", "lcd", "amoled", "hid", "lin
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
+    "Environment :: X11 Applications :: GTK",
     "Intended Audience :: End Users/Desktop",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
@@ -30,6 +31,11 @@ Protocol = "https://github.com/foxpodz/ryuo-iv-screen/blob/main/PROTOCOL.md"
 [project.scripts]
 ryuoctl = "ryuoctl.cli:main"
 
+# The desktop app. Needs PyGObject with GTK 4 and libadwaita, which the Flatpak
+# provides; the command line above needs nothing outside the standard library.
+[project.gui-scripts]
+ryuoctl-gui = "ryuoctl.gui:main"
+
 [tool.setuptools.dynamic]
 version = { attr = "ryuoctl.__version__" }
 
@@ -38,3 +44,4 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 ryuoctl = ["assets/*.jar"]
+"ryuoctl.gui" = ["icons/hicolor/scalable/actions/*.svg"]

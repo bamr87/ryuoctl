@@ -1,6 +1,6 @@
 # Maintainer: ryuoctl contributors
 pkgname=ryuoctl
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="Linux control for the ASUS ROG Ryuo IV cooler screen"
 arch=('any')
@@ -9,7 +9,9 @@ license=('GPL-3.0-or-later')
 depends=('python>=3.11')
 makedepends=('python-build' 'python-installer' 'python-setuptools' 'python-wheel')
 optdepends=('android-tools: upload your own images and videos'
-            'ffmpeg: convert videos for the panel')
+            'ffmpeg: convert videos for the panel'
+            'python-gobject: the desktop app (ryuoctl-gui)'
+            'libadwaita: the desktop app (ryuoctl-gui)')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
 
@@ -29,4 +31,8 @@ package() {
   install -Dm644 packaging/70-ryuoctl.rules "$pkgdir/usr/lib/udev/rules.d/70-ryuoctl.rules"
   install -Dm644 packaging/ryuoctl.service "$pkgdir/usr/lib/systemd/user/ryuoctl.service"
   install -Dm644 NOTICE.md "$pkgdir/usr/share/licenses/$pkgname/NOTICE.md"
+  local id=io.github.bamr87.Ryuoctl
+  install -Dm644 packaging/flatpak/$id.desktop -t "$pkgdir/usr/share/applications"
+  install -Dm644 packaging/flatpak/$id.metainfo.xml -t "$pkgdir/usr/share/metainfo"
+  install -Dm644 packaging/flatpak/$id.svg -t "$pkgdir/usr/share/icons/hicolor/scalable/apps"
 }

@@ -53,6 +53,13 @@ enabled = false
 fps = 20                  # 5-60; 20 uses about 30% of one of the cooler's four cores
 accent = ""               # label colour; "" = screen.title_color
 
+[metrics]
+# Prometheus metrics for this PC and the cooler, served by the background
+# service at http://<listen>/metrics. Grafana dashboard and a ready-to-run
+# Prometheus + Grafana stack: monitoring/ in the repository.
+enabled = false
+listen = "127.0.0.1:9787" # host:port. ":9787" listens on every interface, LAN included
+
 # Custom readouts: any number, under any label, as a widget "Fan Speed <label>".
 # The device always draws the unit as RPM.
 #

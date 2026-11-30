@@ -18,6 +18,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .runtime import home_fs_probe
+
 
 def _read(p: Path) -> str | None:
     try:
@@ -84,7 +86,7 @@ class Sensors:
                  disk_path: str = "", cpu_name: str = "", gpu_name: str = "",
                  memory_speed: int = 0, use_nvidia_smi: bool = True):
         self.root = Path(root)
-        self.disk_path = disk_path or (str(Path.home()) if root == "/" else "/")
+        self.disk_path = disk_path or (home_fs_probe() if root == "/" else "/")
         self.memory_speed = memory_speed
         self._prev: dict[str, tuple[float, ...]] = {}
         self.hwmons = self._scan_hwmon()
@@ -453,6 +455,22 @@ class Sensors:
                 "temperature": round(max(temps)) if temps else 0,
                 "speed": self.memory_speed}
 
+    def memory_detail(self) -> dict:
+        """MB figures for the desktop monitor (not sent to the screen).
+
+        `cached` is page cache the kernel can drop (Cached + SReclaimable - Shmem),
+        as `free` and btop count it; `used` matches memory().
+        """
+        info = _read(self._p("/proc/meminfo")) or ""
+        kv = {k: int(v) // 1024 for k, v in re.findall(r"^(\w+):\s+(\d+)", info, re.M)}
+        total = kv.get("MemTotal", 0)
+        avail = kv.get("MemAvailable", kv.get("MemFree", 0))
+        cached = max(0, kv.get("Cached", 0) + kv.get("SReclaimable", 0) - kv.get("Shmem", 0))
+        swap_total = kv.get("SwapTotal", 0)
+        return {"total": total, "used": max(0, total - avail), "available": avail,
+                "cached": cached, "swap_total": swap_total,
+                "swap_used": max(0, swap_total - kv.get("SwapFree", 0))}
+
     def disk(self) -> dict:
         out = {"total": 0, "used": 0, "load": 0, "activity": 0, "temperature": 0,
                "readSpeed": 0, "writeSpeed": 0}
@@ -484,7 +502,8 @@ class Sensors:
                 out["activity"] = round(min(100.0, r[2] / 10))
         return out
 
-    def network(self) -> dict:
+    def _net_totals(self) -> tuple[float, float]:
+        """Bytes received and sent since boot, over the physical-ish interfaces."""
         text = _read(self._p("/proc/net/dev")) or ""
         rx = tx = 0.0
         for line in text.splitlines()[2:]:
@@ -496,6 +515,21 @@ class Sensors:
             if len(f) >= 9:
                 rx += float(f[0])
                 tx += float(f[8])
+        return rx, tx
+
+    def counters(self) -> dict:
+        """Raw cumulative counters for metrics exporters (not sent to the screen)."""
+        rx, tx = self._net_totals()
+        out = {"net_rx_bytes": rx, "net_tx_bytes": tx}
+        stat = _read(self._p(f"/sys/block/{self._disk_block}/stat")) if self._disk_block else None
+        if stat:
+            f = [float(x) for x in stat.split()]
+            out.update(disk_read_bytes=f[2] * 512, disk_write_bytes=f[6] * 512,
+                       disk_io_seconds=f[9] / 1000)
+        return out
+
+    def network(self) -> dict:
+        rx, tx = self._net_totals()
         r = self._rate("net", rx, tx)
         if not r:
             return {"upload": 0, "download": 0}

@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.bamr87.Ryuoctl</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>ryuoctl</name>
+  <summary>Control the screen on an ASUS ROG Ryuo IV cooler</summary>
+  <developer id="io.github.bamr87">
+    <name>ryuoctl contributors</name>
+  </developer>
+  <description>
+    <p>
+      ryuoctl drives the curved screen on the ASUS ROG Ryuo IV all-in-one liquid cooler
+      from Linux, including SteamOS. It keeps the screen fed with live readings from your
+      PC in Desktop Mode and Game Mode alike.
+    </p>
+    <ul>
+      <li>Live CPU, GPU, memory, disk, network and fan readings on the six screen widgets</li>
+      <li>Widget colours that stay fixed, follow the temperature, or cycle through a rainbow</li>
+      <li>Your own images, GIFs and videos, converted for the panel and uploaded for you</li>
+      <li>A full-panel live dashboard with per-core load, clocks and history graphs</li>
+      <li>Brightness, layout, temperature unit and clock settings</li>
+      <li>A background service that starts at login and survives unplugs and suspend</li>
+    </ul>
+    <p>
+      The app shares its settings with the ryuoctl command line tool. ryuoctl is not
+      affiliated with or endorsed by ASUS or Baiyi; ROG and Ryuo are trademarks of
+      ASUSTeK Computer Inc.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.bamr87.Ryuoctl.desktop</launchable>
+  <url type="homepage">https://github.com/bamr87/ryuoctl</url>
+  <url type="bugtracker">https://github.com/bamr87/ryuoctl/issues</url>
+  <url type="vcs-browser">https://github.com/bamr87/ryuoctl</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>A screenshot of the cooler's panel, live readings and the background service</caption>
+      <image>https://raw.githubusercontent.com/bamr87/ryuoctl/main/docs/img/app-status.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <provides>
+    <binary>ryuoctl</binary>
+    <modalias>usb:v0B05p1C76d*</modalias>
+    <modalias>usb:v1C75p1C76d*</modalias>
+  </provides>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+    <control>touch</control>
+  </supports>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <branding>
+    <color type="primary" scheme_preference="light">#f3c4c6</color>
+    <color type="primary" scheme_preference="dark">#5c1517</color>
+  </branding>
+  <releases>
+    <release version="0.3.0" date="2026-11-29">
+      <description>
+        <p>First desktop release: a GTK app, packaged as a Flatpak, for everything the
+        command line does, plus a live screenshot of the panel.</p>
+      </description>
+    </release>
+  </releases>
+</component>

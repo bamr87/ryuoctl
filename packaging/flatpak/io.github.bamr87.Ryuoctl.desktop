@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ryuoctl
+GenericName=Cooler Screen
+Comment=Control the screen on an ASUS ROG Ryuo IV liquid cooler
+Exec=ryuoctl-gui
+Icon=io.github.bamr87.Ryuoctl
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=cooler;aio;lcd;screen;display;asus;rog;ryuo;telemetry;dashboard;
+StartupNotify=true

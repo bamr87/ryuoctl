@@ -1,0 +1,51 @@
+# Prometheus + Grafana for ryuoctl's metrics, reachable from this PC only.
+#
+#   ryuoctl set metrics on                                # once: the service serves /metrics
+#   docker compose -f monitoring/compose.yml up -d        # or: podman compose -f ...
+#   open http://127.0.0.1:3002                            # the "ryuoctl: PC and cooler" dashboard
+#
+# Both containers use the host network so Prometheus can reach the exporter on
+# 127.0.0.1, and both listen on 127.0.0.1 only. Grafana shows the dashboard to
+# anyone on this PC without a login; sign in as admin (password admin, which
+# Grafana asks you to change) to edit. Data is kept for 30 days.
+name: ryuoctl-monitoring
+
+services:
+  prometheus:
+    image: docker.io/prom/prometheus:v3.13.4
+    network_mode: host
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --storage.tsdb.retention.size=1GB
+      - --web.listen-address=127.0.0.1:9791
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro,Z
+      - prometheus-data:/prometheus
+    restart: unless-stopped
+
+  grafana:
+    image: docker.io/grafana/grafana:12.4
+    network_mode: host
+    environment:
+      GF_SERVER_HTTP_ADDR: 127.0.0.1
+      GF_SERVER_HTTP_PORT: "3002"
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_MIN_REFRESH_INTERVAL: 1s
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/ryuoctl.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro,Z
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro,Z
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+volumes:
+  prometheus-data:
+  grafana-data:
