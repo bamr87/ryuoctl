@@ -1,0 +1,103 @@
+# Flatpak for ryuoctl: the desktop app, the command line and the background
+# service in one package. Build and install it with scripts/build-flatpak.sh.
+#
+# Permissions, and why:
+#   --device=all                       the screen is a hidraw device; adb needs raw USB
+#   --share=network                    adb's client talks to its server on 127.0.0.1:5037,
+#                                      and the dashboard streams over an adb-forwarded socket
+#   xdg-config/ryuoctl                 one config file shared with the host's `ryuoctl`
+#   xdg-run/ryuoctl                    the running service's state, lock and log
+#   xdg-config/systemd/user            the app writes its background service unit there...
+#   --talk-name=org.freedesktop.systemd1   ...and enables/starts it. A systemd user unit is
+#                                      the only autostart that also runs in SteamOS Game Mode.
+#   --persist=.android                 adb's key and settings live in the app's own data
+id: io.github.bamr87.Ryuoctl
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+command: ryuoctl-gui
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=all
+  - --share=network
+  - --filesystem=xdg-config/ryuoctl:create
+  - --filesystem=xdg-run/ryuoctl:create
+  - --filesystem=xdg-config/systemd/user:create
+  - --talk-name=org.freedesktop.systemd1
+  - --persist=.android
+cleanup:
+  - /include
+  - /lib/cmake
+  - /lib/pkgconfig
+  - /share/doc
+  - /share/man
+  - '*.a'
+modules:
+  # Build-time only: adb's wire formats are protobuf. Linked statically, then removed.
+  - name: protobuf
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBUILD_SHARED_LIBS=OFF
+      - -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+      - -Dprotobuf_BUILD_TESTS=OFF
+      - -Dprotobuf_BUILD_LIBUPB=OFF
+      - -Dprotobuf_ABSL_PROVIDER=package
+    cleanup:
+      - '*'
+    sources:
+      - type: archive
+        url: https://github.com/protocolbuffers/protobuf/releases/download/v36.2/protobuf-36.2.tar.gz
+        sha256: 3d9642a662d10e68ebae5e53f14dcce5105684212d5078f8e0d47d1ab3ae6b64
+
+  # Build-time only: adb's sources include gtest/gtest_prod.h.
+  - name: googletest
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBUILD_GMOCK=OFF
+      - -DINSTALL_GTEST=ON
+    cleanup:
+      - '*'
+    sources:
+      - type: archive
+        url: https://github.com/google/googletest/archive/refs/tags/v1.18.0.tar.gz
+        sha256: 6e3191c1455468b3fc35a417fb565c1c5071aee1b7e7f85e30cf48a98d37d8b5
+
+  # adb from source (Apache-2.0), via the standalone CMake build Arch and others use.
+  # Only the adb binary is built and installed.
+  - name: adb
+    buildsystem: simple
+    build-commands:
+      - cmake -S . -B _build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=${FLATPAK_DEST}
+        -DCMAKE_PREFIX_PATH=${FLATPAK_DEST}
+      - ninja -C _build adb
+      - install -Dm755 _build/vendor/adb ${FLATPAK_DEST}/bin/adb
+      - install -Dm644 LICENSE ${FLATPAK_DEST}/share/licenses/${FLATPAK_ID}/android-tools-LICENSE
+    sources:
+      - type: archive
+        url: https://github.com/nmeum/android-tools/releases/download/37.0.0p1/android-tools-37.0.0p1.tar.xz
+        sha256: 2c6de1abe16b211c7d9f59276217e14fd9e0e18b20e331d3c84358f5dffd576e
+
+  # ryuoctl itself. ffmpeg (with x265, from the runtime's codecs-extension) and
+  # PyGObject/GTK 4/libadwaita come from the GNOME runtime.
+  - name: ryuoctl
+    buildsystem: simple
+    build-commands:
+      - pip3 install --no-deps --no-build-isolation --no-index --prefix=${FLATPAK_DEST} .
+      - install -Dm644 packaging/flatpak/${FLATPAK_ID}.desktop -t ${FLATPAK_DEST}/share/applications
+      - install -Dm644 packaging/flatpak/${FLATPAK_ID}.metainfo.xml -t ${FLATPAK_DEST}/share/metainfo
+      - install -Dm644 packaging/flatpak/${FLATPAK_ID}.svg -t ${FLATPAK_DEST}/share/icons/hicolor/scalable/apps
+      - install -Dm644 LICENSE NOTICE.md -t ${FLATPAK_DEST}/share/licenses/${FLATPAK_ID}
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - .git
+          - build
+          - dist
+          - .venv

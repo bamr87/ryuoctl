@@ -1,0 +1,23 @@
+# Prometheus for ryuoctl's metrics (monitoring/compose.yml).
+#
+# The ryuoctl service serves http://127.0.0.1:9787/metrics once you run
+# `ryuoctl set metrics on` (or flip the switch in the app's Sensors and
+# Telemetry dialog). It is scraped every 2 s, so Grafana can refresh close to
+# real time.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: ryuoctl
+    scrape_interval: 2s
+    scrape_timeout: 2s
+    static_configs:
+      - targets: ['127.0.0.1:9787']
+
+  # Other machines, any OS: run an exporter there and add it here, e.g.
+  #   node_exporter (Linux, macOS, BSD) on :9100, windows_exporter on :9182,
+  #   or another PC's ryuoctl with metrics.listen set to a reachable address.
+  # - job_name: node
+  #   static_configs:
+  #     - targets: ['other-pc.lan:9100']

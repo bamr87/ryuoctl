@@ -12,7 +12,6 @@ that covers the change (brightness / temperature / preset / full config).
 
 from __future__ import annotations
 
-import json
 import os
 import signal
 import sys
@@ -21,6 +20,7 @@ from pathlib import Path
 
 from . import config as cfgmod
 from . import proto
+from . import runtime
 from .dash import Dash, DashError
 from .device import Device, DeviceError, DeviceGone, find_devices
 from .readouts import Readouts
@@ -40,13 +40,15 @@ RAINBOW_MAX_PER_SEC = 5        # + 1 telemetry frame stays under ~8 req/s
 DASH_RETRY = 30.0              # seconds between attempts to (re)start the dashboard
 
 
+LOCK_RETRY = 5.0               # seconds between checks while another service holds the lock
+
+
 def log(msg: str) -> None:
     print(msg, file=sys.stderr, flush=True)
+    runtime.append_log(msg)
 
 
-def state_path() -> Path:
-    base = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/ryuoctl-{os.getuid()}"
-    return Path(base) / "ryuoctl.json"
+state_path = runtime.state_path     # kept for callers of the 0.2 API
 
 
 class Daemon:
@@ -65,6 +67,7 @@ class Daemon:
         self.dash: Dash | None = None
         self._dash_fps = 0
         self._dash_retry_at = 0.0
+        self.metrics = None             # metrics.Exporter while [metrics] is enabled
 
     # ------------------------------------------------------------ setup
     def _stat(self) -> float:
@@ -88,15 +91,9 @@ class Daemon:
 
     # ------------------------------------------------------------ state file
     def _write_state(self, **kw) -> None:
-        self._state.update(kw, pid=os.getpid(), updated=time.time())
-        p = state_path()
-        try:
-            p.parent.mkdir(parents=True, exist_ok=True)
-            tmp = p.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self._state))
-            os.replace(tmp, p)
-        except OSError:
-            pass
+        self._state.update(kw, pid=os.getpid(), updated=time.time(),
+                           flatpak=runtime.in_flatpak())
+        runtime.write_state(self._state)
 
     # ------------------------------------------------------------ device
     def _connect(self) -> Device | None:
@@ -190,6 +187,25 @@ class Daemon:
         self.dev.send(proto.POST, proto.RES_PRESET, settings)
         self._last_title = title
 
+    # ------------------------------------------------------------ metrics
+    def _start_metrics(self) -> None:
+        if not self.cfg["metrics"]["enabled"]:
+            return
+        from .metrics import Exporter
+        host, port = cfgmod.parse_listen(self.cfg["metrics"]["listen"])
+        try:
+            self.metrics = Exporter(self.cfg, host, port)
+        except OSError as e:
+            log(f"metrics: can't listen on {self.cfg['metrics']['listen']}: {e}")
+            return
+        log(f"metrics: serving {self.metrics.url}")
+
+    def _stop_metrics(self) -> None:
+        if self.metrics:
+            self.metrics.close()
+            self.metrics = None
+            log("metrics: stopped")
+
     # ------------------------------------------------------------ reload
     def _maybe_reload(self) -> None:
         m = self._stat()
@@ -209,9 +225,17 @@ class Daemon:
                 log(f"config not reloaded: {e}")
                 self.cfg = old
                 return
+        if (old["metrics"], old["telemetry"], old["readout"]) != \
+                (new["metrics"], new["telemetry"], new["readout"]):
+            self._stop_metrics()
+            self._start_metrics()
+        elif self.metrics and old["screen"] != new["screen"]:
+            self._stop_metrics()           # it reports the screen settings too
+            self._start_metrics()
         so, sn = old["screen"], new["screen"]
         changed = {k for k in sn if sn[k] != so[k]}
-        log(f"config changed: {', '.join(sorted(changed)) or 'telemetry'}")
+        sections = [sec for sec in ("telemetry", "dash", "metrics", "readout") if old[sec] != new[sec]]
+        log(f"config changed: {', '.join(sorted(changed) + sections) or 'nothing'}")
         if not self.dev:
             return
         cheap = {"brightness", "unit", "enabled", "widgets", "title_color", "content_color",
@@ -276,11 +300,45 @@ class Daemon:
                     self.dev.drain()
             else:
                 time.sleep(min(0.25, left))
+            self._check_stop()
+
+    def _check_stop(self) -> None:
+        """`ryuoctl stop` (the Flatpak unit's ExecStop) asks via a file; see runtime.py."""
+        if self.running and runtime.stop_requested():
+            log("stop requested")
+            self.running = False
+
+    def _take_lock(self, lock: runtime.ServiceLock) -> bool:
+        """Become the one service that drives the screen; wait while another one does."""
+        if lock.acquire():
+            return True
+        log(f"another ryuoctl service is already driving the screen ({runtime.lock_path()}); "
+            f"waiting for it to stop")
+        while self.running:
+            self._sleep(LOCK_RETRY, honour_stop=False)
+            if self.running and lock.acquire():
+                log("the other service stopped; taking over")
+                return True
+        return False
 
     def run(self) -> int:
         for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             signal.signal(sig, self._signal)
-        log(f"ryuoctl daemon: config {self.path}; CPU {self.sensors.cpu_name!r}; "
+        lock = runtime.ServiceLock()
+        if not self._take_lock(lock):
+            return 0
+        runtime.clear_stop_request()                # a stale one from an earlier run
+        try:
+            self._start_metrics()
+            return self._run_locked()
+        finally:
+            self._stop_metrics()
+            runtime.clear_state()
+            lock.release()
+
+    def _run_locked(self) -> int:
+        where = " (Flatpak)" if runtime.in_flatpak() else ""
+        log(f"ryuoctl daemon{where}: config {self.path}; CPU {self.sensors.cpu_name!r}; "
             f"GPU {self.sensors.gpu_name!r}")
         waiting_logged = False
         while self.running:
@@ -314,13 +372,11 @@ class Daemon:
                 if self.dev:
                     self.dev.close()
                     self.dev = None
-        try:
-            state_path().unlink()
-        except OSError:
-            pass
         return 0
 
-    def _sleep(self, secs: float) -> None:
+    def _sleep(self, secs: float, honour_stop: bool = True) -> None:
         end = time.monotonic() + secs
         while self.running and time.monotonic() < end:
             time.sleep(0.2)
+            if honour_stop:
+                self._check_stop()

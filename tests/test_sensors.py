@@ -107,6 +107,16 @@ class FakeAmdBox(unittest.TestCase):
         self.assertEqual(self.s.gpu_extra(), {"vramUsed": 4096, "vramTotal": 16384, "gpuPowerCap": 304})
         self.assertEqual(self.s.uptime(), 112233)
 
+    def test_memory_detail_for_the_monitor(self):
+        write(self.root / "proc/meminfo",
+              "MemTotal: 65536000 kB\nMemFree: 8192000 kB\nMemAvailable: 49152000 kB\n"
+              "Cached: 20480000 kB\nSReclaimable: 2048000 kB\nShmem: 1024000 kB\n"
+              "SwapTotal: 8192000 kB\nSwapFree: 7168000 kB\n")
+        m = self.s.memory_detail()
+        self.assertEqual(m, {"total": 64000, "used": 16000, "available": 48000,
+                             "cached": 21000, "swap_total": 8000, "swap_used": 1000})
+        self.assertEqual(self.s.memory()["used"], m["used"])     # same figure as the screen gets
+
     def test_gpu_none(self):
         self.assertIsNone(Sensors(self.root, gpu="none").gpu)
 

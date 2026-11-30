@@ -11,17 +11,55 @@ Control the **ASUS ROG Ryuo IV** cooler's 6.67" AMOLED screen from Linux without
 - **Colours:** static, thermal (labels turn blue, green, yellow or red with temperature) or rainbow.
 - **Your own media.** ryuoctl converts videos to the panel's native 2240×1080 HEVC format and uploads them. It also handles images, GIFs, playlists and the split-screen layout.
 - **Background service.** A systemd user service keeps the screen fed. It survives unplugging, suspend and cooler reboots, and picks up config edits within a second.
-- **No dependencies.** It needs only Python 3.11+ and ships as one file, so it works on SteamOS and other read-only-root distributions without root.
+- **A desktop app.** A GTK app, packaged as a Flatpak, covers everything the command line does, adds a live screenshot of the panel, and has a btop-style **Monitor** page with live CPU, GPU, memory, network and disk graphs. It shares one config file with the command line.
+- **No dependencies.** The command line needs only Python 3.11+ and ships as one file, so it works on SteamOS and other read-only-root distributions without root.
 
 ## Install
 
-### Any distribution, including SteamOS
+### Desktop app (Flatpak)
+
+The app, the command line and the background service in one Flatpak. Releases from 0.3.0 on attach `ryuoctl.flatpak`; download it and install it for your user (Flatpak fetches the GNOME runtime from Flathub if you don't have it):
+
+```bash
+flatpak install --user ryuoctl.flatpak
+```
+
+Or build it from a checkout and install it for your user:
+
+```bash
+git clone https://github.com/bamr87/ryuoctl && cd ryuoctl
+scripts/build-flatpak.sh            # add --bundle to also write dist/ryuoctl.flatpak
+```
+
+![The desktop app's Status page](docs/img/app-status.png)
+
+The first build compiles adb from source and takes a few minutes. Then open **ryuoctl** from the app menu and turn on **Run in the background** on the Status page. The app installs a systemd user unit, `ryuoctl-flatpak.service`, because Game Mode on SteamOS doesn't run desktop autostart entries.
+
+The app has seven places to work:
+
+| Page | What it does |
+| --- | --- |
+| Monitor | Live graphs of this PC, sampled by the app itself every 0.25 to 2 s (0.5 s by default, with pause): CPU usage and temperature over 2 minutes with a bar per thread, GPU usage and temperature with VRAM and power against the card's limit, memory with cache and swap, network up and down, disk read, write and use. It works whether or not the background service runs. There is no process list, because the Flatpak can't see the host's processes. |
+| Status | A screenshot of the panel, live readings, the background service switch and its log, device and firmware |
+| Screen | On/off, brightness, temperature unit, layout, widget colours and colour mode, clock time zone |
+| Widgets | The six widget slots, and custom readouts |
+| Media | Upload images, GIFs and videos (converted to HEVC with a progress bar), edit the playlists, delete files on the cooler |
+| Dashboard | The live dashboard: on/off, frame rate, accent colour |
+| Sensors and Telemetry (menu, Ctrl+,) | What was detected, names on the screen, update interval, GPU and disk to report, memory speed |
+
+The command line is in the Flatpak too: `flatpak run --command=ryuoctl io.github.bamr87.Ryuoctl status`. Inside the sandbox it can only read files in `~/.var/app/io.github.bamr87.Ryuoctl/`, so upload media through the app, or use the standalone `ryuoctl` below.
+
+**Permissions.** The Flatpak asks for raw device access (the screen is a hidraw device and adb needs USB), the network (adb's client and server talk over localhost), `~/.config/ryuoctl` (the shared config), `$XDG_RUNTIME_DIR/ryuoctl` (the service's state), and `~/.config/systemd/user` plus the systemd D-Bus API to manage its service. The last two let the app start any user service, so the Flatpak is not a tight sandbox. Flathub would likely ask for changes before accepting it.
+
+### Command line, any distribution, including SteamOS
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/bamr87/ryuoctl/main/install.sh | bash -s -- --service
 ```
 
 This downloads the `ryuoctl.pyz` file from the latest release, checks its checksum, installs it as `~/.local/bin/ryuoctl`, and starts the background service. Nothing outside your home directory is changed.
+
+The standalone command line and the Flatpak work together: they read the same config and state, and only one background service drives the screen at a time (a second one waits for the first to stop). The app's Status page tells you which one is running and can switch to its own.
 
 ### pipx
 
@@ -89,6 +127,23 @@ For the split layout (a 1606×1080 main face plus a 634×1080 strip past the ben
 
 Conversion needs `ffmpeg`. Videos are re-encoded because the screen's decoder plays H.264 only up to 1920 px wide; full-width video has to be HEVC. Images and GIFs are uploaded unchanged.
 
+## Prometheus and Grafana
+
+The background service can serve Prometheus metrics for this PC and the cooler: CPU (overall, per thread, temperatures, clock, power), GPU (usage, temperature, clock, power against its limit, VRAM, fan), memory and swap, disk and network counters, motherboard temperatures, fans, your custom readouts, and whether the screen and the dashboard are running. Anything that reads the Prometheus format can collect them: Prometheus, Grafana Alloy, VictoriaMetrics, Netdata or Telegraf.
+
+```bash
+ryuoctl set metrics on                                # serve http://127.0.0.1:9787/metrics (or use the app's Sensors and Telemetry dialog)
+docker compose -f monitoring/compose.yml up -d        # or: podman compose -f monitoring/compose.yml up -d
+```
+
+Then open http://127.0.0.1:3002. The stack in [`monitoring/`](monitoring/) is Prometheus, scraping every 2 s and keeping 30 days, plus Grafana with the **ryuoctl: PC and cooler** dashboard already loaded. Both listen on 127.0.0.1 only. Viewing needs no login; to edit, sign in as `admin` / `admin` and Grafana asks you to change the password.
+
+![The Grafana dashboard](docs/img/grafana.png)
+
+Already run Grafana? Import [`monitoring/grafana/dashboards/ryuoctl.json`](monitoring/grafana/dashboards/ryuoctl.json) (Dashboards > New > Import) and pick your Prometheus data source; then add `127.0.0.1:9787` as a scrape target. The dashboard is generated by `monitoring/make_dashboard.py`; edit that, not the JSON.
+
+To watch other machines on the same dashboard host, add their exporters to `monitoring/prometheus.yml`: node_exporter on Linux, macOS and BSD, windows_exporter on Windows. The exporter listens on loopback by default. Set `ryuoctl set metrics-listen :9787` only if a Prometheus on another machine must reach it, and check your firewall first.
+
 ## Custom readouts
 
 Any number can become a widget. The screen labels it with your text and always shows the unit as RPM.
@@ -117,6 +172,7 @@ Then add `"Fan Speed Pump"` to `widgets`. `ryuoctl widgets` lists every item ava
 | `GPU Power` shows °C | This is a bug in the cooler's firmware. The number is watts. |
 | Widgets vanish for 2 seconds every ~5 minutes | This is the firmware's burn-in protection for the AMOLED, and it is intended. |
 | Windows/Armoury Crate on the same PC | Don't run both. Each one sends its own configuration. |
+| The app says the service is off, but the screen works | An older `ryuoctl` (0.2 or earlier) is running the service. It keeps its state elsewhere. Update it, or switch to the app's service on the Status page. |
 | Dashboard doesn't appear | Run `ryuoctl status` and `ryuoctl service logs`. The dashboard needs adb to see the cooler (`adb devices` lists it as `cm16`). ryuoctl retries every 30 seconds. |
 
 ## Safety
@@ -140,6 +196,11 @@ The screen is a Rockchip RK3562 running Android 13. It talks to the PC as a USB 
 | `media.py` | ffmpeg conversion and adb upload |
 | `dash.py` + `android/RyuoDash.java` | The live dashboard: adb lifecycle on the PC, and the renderer on the cooler (shipped as `assets/ryuoctl-dash.jar`) |
 | `config.py`, `cli.py` | TOML config and the `ryuoctl` command |
+| `runtime.py` | The service's shared state, lock and log in `$XDG_RUNTIME_DIR/ryuoctl/` |
+| `metrics.py` | The Prometheus exporter (`[metrics]`), served by the background service |
+| `monitoring/` | Prometheus + Grafana stack and the dashboard's generator |
+| `gui/` | The desktop app (GTK 4 + libadwaita): edits the config, reads the state, manages the service over systemd's D-Bus API |
+| `packaging/flatpak/` | Flatpak manifest, desktop entry, AppStream metadata and icon |
 
 ## Development
 
@@ -148,6 +209,9 @@ PYTHONPATH=src python3 -m unittest discover -s tests -t .   # no hardware needed
 PYTHONPATH=src python3 -m ryuoctl status                    # against a real cooler
 scripts/build-pyz.sh                                        # dist/ryuoctl.pyz
 scripts/build-dash.sh                                       # rebuild the renderer jar (JDK + d8 + android.jar)
+scripts/build-flatpak.sh                                    # build and install the Flatpak (--bundle: also dist/ryuoctl.flatpak)
+# save a PNG of each page, then quit; inside the Flatpak the folder must be under ~/.var/app/io.github.bamr87.Ryuoctl/
+RYUOCTL_GUI_SHOTS=~/.var/app/io.github.bamr87.Ryuoctl/shots RYUOCTL_GUI_SHOT_DELAY=30 flatpak run io.github.bamr87.Ryuoctl
 ```
 
 ## Credits and licence

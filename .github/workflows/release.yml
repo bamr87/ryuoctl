@@ -3,12 +3,18 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # A dry run from the Actions tab: builds the Flatpak as a workflow artifact
+  # and publishes nothing.
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -20,6 +26,9 @@ jobs:
         run: |
           v=$(PYTHONPATH=src python -c 'import ryuoctl; print(ryuoctl.__version__)')
           test "v$v" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != version $v"; exit 1; }
+          # The Flatpak's AppStream metadata needs a <release> entry for this version
+          grep -q "<release version=\"$v\"" packaging/flatpak/io.github.bamr87.Ryuoctl.metainfo.xml \
+            || { echo "no <release version=\"$v\"> in the Flatpak metainfo"; exit 1; }
       - name: Test
         run: PYTHONPATH=src python -m unittest discover -s tests -t .
       - name: Build
@@ -31,5 +40,49 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           notes=$(awk -v v="${GITHUB_REF_NAME#v}" '$0 ~ "^## "v {f=1; next} /^## / {f=0} f' CHANGELOG.md)
+          notes="$notes
+
+          **Desktop app:** download \`ryuoctl.flatpak\` (attached once it is built, usually within 15 minutes of the release) and run \`flatpak install --user ryuoctl.flatpak\`. Flatpak fetches the GNOME runtime from Flathub if you don't have it."
           gh release create "$GITHUB_REF_NAME" --title "ryuoctl $GITHUB_REF_NAME" --notes "$notes" \
             dist/ryuoctl.pyz dist/ryuoctl.pyz.sha256 dist/*.whl dist/*.tar.gz
+
+  flatpak:
+    # The desktop app, command line, adb and service as one Flatpak bundle. The
+    # first build compiles protobuf and adb (about 10 minutes); the cache keeps
+    # those for later releases until the manifest changes.
+    needs: release
+    # runs after a release, or on its own in a dry run (release skipped)
+    if: ${{ !cancelled() && needs.release.result != 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v5
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          manifest-path: packaging/flatpak/io.github.bamr87.Ryuoctl.yml
+          bundle: ryuoctl.flatpak
+          artifact-name: ryuoctl-flatpak
+          cache-key: flatpak-builder-${{ hashFiles('packaging/flatpak/io.github.bamr87.Ryuoctl.yml') }}
+
+  attach-flatpak:
+    needs: flatpak
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: ryuoctl-flatpak
+      - name: Attach the bundle to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test -s ryuoctl.flatpak
+          sha256sum ryuoctl.flatpak > ryuoctl.flatpak.sha256
+          gh release upload "$GITHUB_REF_NAME" ryuoctl.flatpak ryuoctl.flatpak.sha256 \
+            --repo "$GITHUB_REPOSITORY" --clobber

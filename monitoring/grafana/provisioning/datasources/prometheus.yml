@@ -1,0 +1,12 @@
+apiVersion: 1
+datasources:
+  - name: Prometheus (ryuoctl)
+    uid: ryuoctl-prometheus
+    type: prometheus
+    access: proxy
+    url: http://127.0.0.1:9791
+    isDefault: true
+    editable: false
+    jsonData:
+      # The scrape interval, so $__rate_interval in the dashboard fits a 2 s scrape
+      timeInterval: 2s
