@@ -18,7 +18,13 @@ Control the **ASUS ROG Ryuo IV** cooler's 6.67" AMOLED screen from Linux without
 
 ### Desktop app (Flatpak)
 
-The app, the command line and the background service in one Flatpak. Build it from a checkout and install it for your user:
+The app, the command line and the background service in one Flatpak. Releases from 0.3.0 on attach `ryuoctl.flatpak`; download it and install it for your user (Flatpak fetches the GNOME runtime from Flathub if you don't have it):
+
+```bash
+flatpak install --user ryuoctl.flatpak
+```
+
+Or build it from a checkout and install it for your user:
 
 ```bash
 git clone https://github.com/bamr87/ryuoctl && cd ryuoctl
@@ -203,7 +209,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -t .   # no hardware needed
 PYTHONPATH=src python3 -m ryuoctl status                    # against a real cooler
 scripts/build-pyz.sh                                        # dist/ryuoctl.pyz
 scripts/build-dash.sh                                       # rebuild the renderer jar (JDK + d8 + android.jar)
-scripts/build-flatpak.sh                                    # build and install the Flatpak
+scripts/build-flatpak.sh                                    # build and install the Flatpak (--bundle: also dist/ryuoctl.flatpak)
 # save a PNG of each page, then quit; inside the Flatpak the folder must be under ~/.var/app/io.github.bamr87.Ryuoctl/
 RYUOCTL_GUI_SHOTS=~/.var/app/io.github.bamr87.Ryuoctl/shots RYUOCTL_GUI_SHOT_DELAY=30 flatpak run io.github.bamr87.Ryuoctl
 ```

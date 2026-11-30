@@ -38,7 +38,9 @@ mkdir -p "$out"
 
 if [ "$bundle" = 1 ]; then
   mkdir -p dist
-  flatpak build-bundle "$out/repo" dist/ryuoctl.flatpak "$app_id"
+  # --runtime-repo lets `flatpak install` fetch the GNOME runtime on a PC without it
+  flatpak build-bundle --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo \
+    "$out/repo" dist/ryuoctl.flatpak "$app_id"
   ( cd dist && sha256sum ryuoctl.flatpak > ryuoctl.flatpak.sha256 )
   echo "wrote dist/ryuoctl.flatpak"
 fi
