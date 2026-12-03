@@ -101,3 +101,4 @@ modules:
           - build
           - dist
           - .venv
+          - firmware
