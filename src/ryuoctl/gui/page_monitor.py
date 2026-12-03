@@ -54,8 +54,16 @@ def _uptime(secs: int) -> str:
     return f"{d}d {h}h" if d else f"{h}h {m:02d}m"
 
 
+LIVE = "Live from this PC's sensors"
+GAME_PAUSE = "Paused while a game runs. Click this window to resume"
+
+
 class Sampler:
-    """Reads the sensors on a worker thread and hands each sample to the main loop."""
+    """Reads the sensors on a worker thread and hands each sample to the main loop.
+
+    It stops completely, with no timer left running, while the user pauses it
+    or the window holds it (hidden, another tab, a game running).
+    """
 
     def __init__(self, cfg: dict, on_sample, interval: float = 0.5):
         t = cfg["telemetry"]
@@ -63,7 +71,8 @@ class Sampler:
                                gpu_name=t["gpu_name"], memory_speed=t["memory_speed"])
         self.on_sample = on_sample
         self.interval = interval
-        self.paused = False
+        self.paused = False             # the Pause button
+        self.held: str | None = None    # why the window holds it ("hidden", "game")
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._error_logged = False
@@ -78,15 +87,19 @@ class Sampler:
     def _loop(self) -> None:
         due = time.monotonic()
         while not self._stop.is_set():
-            if not self.paused:
-                try:
-                    data = self.collect()
-                except Exception as e:  # noqa: BLE001 -- keep sampling; say why once
-                    if not self._error_logged:
-                        print(f"ryuoctl monitor: sampling failed: {e}", file=sys.stderr)
-                        self._error_logged = True
-                else:
-                    GLib.idle_add(self._deliver, data)
+            if self.paused or self.held:
+                self._wake.wait()           # until resumed, released or stopped
+                self._wake.clear()
+                due = time.monotonic()
+                continue
+            try:
+                data = self.collect()
+            except Exception as e:  # noqa: BLE001 -- keep sampling; say why once
+                if not self._error_logged:
+                    print(f"ryuoctl monitor: sampling failed: {e}", file=sys.stderr)
+                    self._error_logged = True
+            else:
+                GLib.idle_add(self._deliver, data)
             due += self.interval
             delay = due - time.monotonic()
             if delay < 0:
@@ -103,6 +116,15 @@ class Sampler:
     def set_interval(self, secs: float) -> None:
         self.interval = secs
         self._wake.set()
+
+    def set_paused(self, paused: bool) -> None:
+        self.paused = paused
+        self._wake.set()
+
+    def hold(self, reason: str | None) -> None:
+        if reason != self.held:
+            self.held = reason
+            self._wake.set()
 
     def stop(self) -> None:
         self._stop.set()
@@ -165,7 +187,7 @@ class MonitorPage(Gtk.Box):
 
         # ---------------------------------------------------- toolbar
         bar = Gtk.Box(spacing=8)
-        note = Gtk.Label(label="Live from this PC's sensors", xalign=0, hexpand=True)
+        self.note = note = Gtk.Label(label=LIVE, xalign=0, hexpand=True, wrap=True)
         note.add_css_class("dim-label")
         bar.append(note)
         bar.append(Gtk.Label(label="Every"))
@@ -255,13 +277,18 @@ class MonitorPage(Gtk.Box):
         self.sampler.set_interval(secs)
 
     def _pause_toggled(self, btn) -> None:
-        self.sampler.paused = btn.get_active()
+        self.sampler.set_paused(btn.get_active())
         btn.set_icon_name("media-playback-start-symbolic" if btn.get_active()
                           else "media-playback-pause-symbolic")
         btn.set_tooltip_text("Resume" if btn.get_active() else "Pause")
 
     def stop(self) -> None:
         self.sampler.stop()
+
+    def hold(self, reason: str | None) -> None:
+        """The window's say: sample only while someone can see the page."""
+        self.sampler.hold(reason)
+        self.note.set_label(GAME_PAUSE if reason == "game" else LIVE)
 
     def _static_labels(self) -> None:
         d = self.sampler.sensors.describe()

@@ -181,6 +181,8 @@ class StatusPage(Adw.PreferencesPage):
             link = ("connected to the cooler" if state.get("connected") else
                     "waiting for the cooler")
             text = f"Running ({who}), {link}"
+            if state.get("game"):
+                text += ". Game mode: the GPU is busy, so it updates less often"
         else:
             text = "Off: the screen shows the ASUS standby clip"
         other_active = False

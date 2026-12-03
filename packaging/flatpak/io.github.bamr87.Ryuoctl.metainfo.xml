@@ -57,6 +57,14 @@
     <color type="primary" scheme_preference="dark">#5c1517</color>
   </branding>
   <releases>
+    <release version="0.3.1" date="2026-12-03">
+      <description>
+        <p>Uses less of the PC while games run: a game mode that updates the screen
+        less often while the GPU is busy, the lowest CPU priority for the background
+        service, cheaper sensor reads, and a Monitor page that pauses when nobody can
+        see it. Also fixes the app not starting from the menu after a local build.</p>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-11-29">
       <description>
         <p>First desktop release: a GTK app, packaged as a Flatpak, for everything the

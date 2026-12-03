@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.1 — 2026-12-03
+
+Less work while you play, and a launcher fix.
+
+- Game mode: when the GPU stays over 40% busy for 5 s (a game, usually), the service updates the screen every `telemetry.game_interval` seconds (default 2) instead of every `interval`, and it pauses the rainbow animation. Game mode ends after 20 s under 15%, so loading screens and menus don't flip it. `telemetry.game_mode = false` turns it off; the app has both settings under Sensors and Telemetry. The app's Status page, `ryuoctl status` and the new `ryuoctl_game_mode` metric show when it is on.
+- The service runs at the lowest CPU priority (nice 19, `SCHED_BATCH`), and both systemd units also give it idle I/O priority. It needs about a millisecond a second, so the screen stays fed even when a game loads every core. The app updates its unit file when it starts if an older version wrote it; the new settings apply from the service's next start.
+- The service wakes once per update instead of 4-5 times a second. It sleeps until the next update, and a signal (stop, reload) wakes it at once. `ryuoctl stop` is seen within a second. The metrics server checks for shutdown every 2 s instead of every 0.5 s.
+- Reading the sensors costs about a quarter of what it did: 0.7 ms per update on the test PC, down from 2.4 ms of CPU and 6.8 ms of wall time. The hwmon file lists, CPU frequency files and core-voltage sensor are found once, not on every update. DIMM and NVMe temperatures are read at most every 15 s. Each DIMM read is an SMBus transfer (about 2 ms per DIMM), and each NVMe read is an admin command that can keep the drive out of its deepest power state.
+- The app does less in the background. The Monitor page samples only while it can be seen: it stops when the window is minimized or another page is open, and it pauses while a game runs and the window is in the background. Click the window to resume it. While the window isn't focused, it refreshes every 5 s instead of every second, and it stops polling adb.
+- Changing only the update interval or the game mode settings no longer rebuilds the sensors or restarts the metrics server.
+
+### Fixed
+
+- The app did nothing when started from the app menu or taskbar after `scripts/build-flatpak.sh` installed it with the `org.flatpak.Builder` Flatpak. `flatpak-builder --install` ran that sandbox's own `flatpak`, which wrote `/app/bin/flatpak` into the exported launcher, and that path doesn't exist on the host. The script now builds into its repository and installs with the system's `flatpak`. If you installed 0.3.0 this way, run the script again or reinstall the bundle.
+
 ## 0.3.0 — 2026-11-29
 
 - Desktop app (`ryuoctl-gui`, GTK 4 + libadwaita), packaged as the Flatpak `io.github.bamr87.Ryuoctl` together with the command line, adb (built from source) and the background service. Pages: Monitor, Status (a screenshot of the panel over adb, live readings, the service switch and log, device and firmware), Screen, Widgets (with custom readouts), Media (upload with conversion progress, playlists, delete), Dashboard, and Sensors and Telemetry. Changes are saved to the same `config.toml`, and the app follows edits made with the command line.

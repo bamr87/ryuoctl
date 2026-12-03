@@ -50,6 +50,8 @@ DEFAULTS: dict = {
         "gpu": "auto",                    # auto | amd | intel | nvidia | none | cardN
         "disk_path": "",                  # "" = your home directory's disk
         "memory_speed": 0,                # MT/s; needs root to detect, so set it by hand
+        "game_mode": True,                # ease off while a game keeps the GPU busy
+        "game_interval": 2.0,             # seconds between updates in game mode (1-5)
     },
     "dash": {
         "enabled": False,                 # live dashboard drawn by ryuoctl (needs adb)
@@ -136,6 +138,11 @@ def validate(cfg: dict) -> dict:
         raise ConfigError(f"screen.thermal_source must be one of {THERMAL_SOURCES}")
     if not isinstance(t["interval"], (int, float)) or not 0.5 <= t["interval"] <= 5:
         raise ConfigError("telemetry.interval must be between 0.5 and 5 seconds")
+    if not isinstance(t["game_mode"], bool):
+        raise ConfigError("telemetry.game_mode must be true or false")
+    gi = t["game_interval"]
+    if isinstance(gi, bool) or not isinstance(gi, (int, float)) or not 1 <= gi <= 5:
+        raise ConfigError("telemetry.game_interval must be between 1 and 5 seconds")
     d = cfg["dash"]
     if not isinstance(d["enabled"], bool):
         raise ConfigError("dash.enabled must be true or false")
@@ -158,6 +165,14 @@ def validate(cfg: dict) -> dict:
         if len("Fan Speed " + r["label"]) > 60:
             raise ConfigError(f"readout label {r['label']!r} is too long")
     return cfg
+
+
+# The [telemetry] keys that change what is read; the others only change how often.
+SENSOR_KEYS = ("gpu", "disk_path", "cpu_name", "gpu_name", "memory_speed")
+
+
+def sensor_settings(cfg: dict) -> dict:
+    return {k: cfg["telemetry"][k] for k in SENSOR_KEYS}
 
 
 def parse_listen(value: str) -> tuple[str, int]:
