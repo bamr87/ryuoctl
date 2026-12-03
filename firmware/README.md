@@ -6,6 +6,8 @@ Cheap sensors, real telemetry: ESP32 nodes read environment sensors and publish 
 
 **Status:** foundation (phase 1). Part of the [bamr87 fleet](https://github.com/bamr87/bamr87).
 
+**Home:** this firmware lives in [bamr87/ryuoctl](https://github.com/bamr87/ryuoctl) under `firmware/`, imported on 2026-12-03 with its full history from [bamr87/sensor-mesh](https://github.com/bamr87/sensor-mesh), where its earlier issues and pull requests stay. Its host test runs in ryuoctl's root CI (the `firmware` job). The workflows in `firmware/.github/` do not run from a subdirectory: they are kept as the reference for adopting the fleet kit at the root.
+
 ## Goals
 
 - PlatformIO firmware for ESP32 publishing sensor readings over MQTT

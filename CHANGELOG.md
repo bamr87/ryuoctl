@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The ESP32 sensor firmware from [bamr87/sensor-mesh](https://github.com/bamr87/sensor-mesh) now lives in `firmware/`, with its full history: a portable C payload encoder (host-tested in CI's new `firmware` job) and a PlatformIO skeleton for publishing readings as JSON over MQTT. It is MIT-licensed and built separately; the ryuoctl package, the single-file app and the Flatpak do not include it.
+
 ## 0.3.0 — 2026-11-29
 
 - Desktop app (`ryuoctl-gui`, GTK 4 + libadwaita), packaged as the Flatpak `io.github.bamr87.Ryuoctl` together with the command line, adb (built from source) and the background service. Pages: Monitor, Status (a screenshot of the panel over adb, live readings, the service switch and log, device and firmware), Screen, Widgets (with custom readouts), Media (upload with conversion progress, playlists, delete), Dashboard, and Sensors and Telemetry. Changes are saved to the same `config.toml`, and the app follows edits made with the command line.
