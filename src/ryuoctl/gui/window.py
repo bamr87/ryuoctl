@@ -1,9 +1,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The main window: pages, the problem banner and the polling that keeps them current."""
+"""The main window: pages, the problem banner and the polling that keeps them current.
+
+The polling follows whether anyone uses the window. Focused, it refreshes
+every second. Unfocused or minimized, it refreshes every IDLE_POLL seconds and
+stops asking adb. The Monitor page samples only while it can be seen, and
+pauses while a game runs (the service reports game mode) and the window is in
+the background.
+"""
 
 from __future__ import annotations
 
 import os
+import time
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
@@ -19,6 +27,8 @@ from .page_screen import DashboardPage, ScreenPage, SensorsPage, WidgetsPage
 from .page_status import StatusPage
 from .service import Units
 from .store import Binder, ConfigStore
+
+IDLE_POLL = 5.0          # seconds between refreshes while the window is not in use
 
 UDEV_COMMANDS = ("sudo tee /etc/udev/rules.d/70-ryuoctl.rules >/dev/null <<'EOF'\n"
                  + UDEV_RULE.strip() + "\nEOF\n"
@@ -59,7 +69,8 @@ class MainWindow(Adw.ApplicationWindow):
         self._conn_busy = False
         self._adb_busy = False
         self._svc_busy = False
-        self._ticks = 0
+        self._due = {"adb": 0.0, "service": 0.0, "log": 0.0}
+        self._idle_next = 0.0
         self._first_shot = False
         self._banner_action = None
 
@@ -123,9 +134,16 @@ class MainWindow(Adw.ApplicationWindow):
             GLib.idle_add(lambda: self.toast(f"The config file has a problem: {self.store.broken}",
                                              10) and False)
         self.connect("close-request", self._on_close)
+        self.connect("notify::is-active", self._use_changed)
+        self.connect("map", self._use_changed)
+        self.connect("unmap", self._use_changed)
+        if self.find_property("suspended"):                  # GTK 4.12+
+            self.connect("notify::suspended", self._use_changed)
+        stack.connect("notify::visible-child-name", self._use_changed)
         self._tick()
-        self.refresh_service()
         GLib.timeout_add(1000, self._tick)
+        if self.units.available:
+            run_async(self.units.upgrade, self._unit_upgraded)
         if shots := os.environ.get("RYUOCTL_GUI_SHOTS"):
             size = os.environ.get("RYUOCTL_GUI_SHOT_SIZE", "")          # e.g. 880x1400
             if "x" in size:
@@ -169,9 +187,51 @@ class MainWindow(Adw.ApplicationWindow):
         self.store.flush()
         return False
 
+    def _unit_upgraded(self, changed, err) -> None:
+        if err:
+            self.toast(f"Could not update the service's unit file: {err}", 6)
+        elif changed:
+            self.refresh_service()
+
     # ------------------------------------------------------------ polling
+    def _hidden(self) -> bool:
+        """Not shown, minimized or on another desktop: nobody can see it."""
+        if not self.get_mapped():
+            return True
+        suspended = getattr(self, "is_suspended", None)       # GTK 4.12+
+        return bool(suspended and suspended())
+
+    def _in_use(self) -> bool:
+        return self.is_active() and not self._hidden()
+
+    def _use_changed(self, *_) -> None:
+        self._idle_next = 0.0
+        if self._in_use():
+            self._tick()                     # refresh at once on coming back
+        else:
+            self._update_monitor(runtime.read_state())
+
+    def _update_monitor(self, state: dict | None) -> None:
+        if self._hidden() or self.stack.get_visible_child_name() != "monitor":
+            self.monitor.hold("hidden")
+        elif state and state.get("game") and not self.is_active():
+            self.monitor.hold("game")
+        else:
+            self.monitor.hold(None)
+
+    def _due_now(self, what: str, now: float, every: float) -> bool:
+        if now < self._due[what]:
+            return False
+        self._due[what] = now + every
+        return True
+
     def _tick(self) -> bool:
-        self._ticks += 1
+        now = time.monotonic()
+        in_use = self._in_use()
+        if not in_use:
+            if now < self._idle_next:
+                return True
+            self._idle_next = now + IDLE_POLL
         devs = find_devices()
         dev = devs[0] if devs else None
         if (dev and dev.hidraw) != (self.device and self.device.hidraw):
@@ -182,12 +242,13 @@ class MainWindow(Adw.ApplicationWindow):
 
         if self.device_access and self.conn is None and not self._conn_busy:
             self._probe_device()
-        if self._ticks % 5 == 1 and not self._adb_busy:
+        # adb is a separate program; ask it only while someone looks at the window
+        if in_use and not self._adb_busy and self._due_now("adb", now, 5):
             self._adb_busy = True
             run_async(_adb_state, self._adb_done, dev.serial if dev else None)
-        if self._ticks % 3 == 0:
+        if self._due_now("service", now, 3):
             self.refresh_service()
-        if self._ticks % 2 == 0:
+        if self._due_now("log", now, 2):
             self.status.update_log()
 
         self.status.update_readings(state)
@@ -195,6 +256,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.status.update_service(state, self.svc_status)
         self.dash.update(state)
         self._update_banner(dev, state)
+        self._update_monitor(state)
         return True
 
     def _probe_device(self) -> None:

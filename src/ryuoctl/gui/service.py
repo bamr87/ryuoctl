@@ -21,32 +21,12 @@ from pathlib import Path
 from gi.repository import Gio, GLib
 
 from .. import runtime
-from ..cli import FLATPAK_UNIT, UNIT_TEMPLATE, _exec_start
-from . import APP_ID
+from ..cli import FLATPAK_UNIT, FLATPAK_UNIT_TEXT, UNIT_TEMPLATE, _exec_start
 
 BUS = "org.freedesktop.systemd1"
 PATH = "/org/freedesktop/systemd1"
 MANAGER = "org.freedesktop.systemd1.Manager"
 CLI_UNIT = "ryuoctl.service"
-
-FLATPAK_UNIT_TEXT = f"""[Unit]
-Description=ASUS ROG Ryuo IV screen telemetry (ryuoctl app)
-Documentation=https://github.com/bamr87/ryuoctl
-
-[Service]
-Type=simple
-# --die-with-parent: nothing in the sandbox outlives the unit. ExecStop lets the
-# service send its goodbye to the screen first; systemd's own SIGTERM only
-# reaches flatpak's outer bwrap, never the service inside the sandbox.
-ExecStart=flatpak run --die-with-parent --command=ryuoctl {APP_ID} run
-ExecStop=flatpak run --command=ryuoctl {APP_ID} stop
-TimeoutStopSec=30
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-"""
 
 
 class ServiceError(Exception):
@@ -146,6 +126,29 @@ class Units:
         self._call("EnableUnitFiles", GLib.Variant("(asbb)", ([self.mine], False, True)))
         self._call("Reload")
         self._call("RestartUnit", GLib.Variant("(ss)", (self.mine, "replace")))
+
+    def upgrade(self) -> bool:
+        """Rewrite this install's unit file if an older version wrote it.
+
+        The new text applies from the service's next start; nothing restarts
+        here. Returns whether the file changed.
+        """
+        f = _unit_dir() / self.mine
+        try:
+            current = f.read_text()
+        except OSError:
+            return False                           # not installed: nothing to upgrade
+        want = self._unit_text()
+        if current == want:
+            return False
+        try:
+            tmp = f.with_name(f.name + ".tmp")
+            tmp.write_text(want)
+            os.replace(tmp, f)
+        except OSError as e:
+            raise ServiceError(f"could not update {f}: {e}") from e
+        self._call("Reload")
+        return True
 
     def disable(self, unit: str | None = None, remove: bool = True) -> None:
         """Stop and disable a unit; remove its file if it is this install's."""
