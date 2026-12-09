@@ -1,0 +1,217 @@
+# features/features.yml: the feature catalog for ryuoctl (schema features/v1).
+# One entry per user-facing capability, stable ids RYUO-NNN (never reused).
+# `prd:` refs are requirement ids in PRD.md, whose "Feature catalog" block is
+# generated from this file:
+#   python3 <bamr87/bamr87>/tools/governance_lint.py prd-sync . --write
+#   python3 <bamr87/bamr87>/tools/governance_lint.py check .
+schema: features/v1
+repo: bamr87/ryuoctl
+features:
+- id: RYUO-001
+  title: Live telemetry on the screen
+  description: Sends CPU, GPU, memory, disk and fan readings from the kernel's sensors to the panel's
+    widgets.
+  implemented: true
+  status: shipped
+  surface: cli
+  link: src/ryuoctl/sensors.py
+  docs: README.md#ryuoctl
+  prd:
+  - FR1
+  tests:
+  - tests/test_sensors.py
+- id: RYUO-002
+  title: Widget slots
+  description: Pick the six widget items, including GPU Power, Memory Utilization, Memory Frequency and
+    disk temperature.
+  implemented: true
+  status: shipped
+  surface: cli
+  link: src/ryuoctl/cli.py
+  docs: README.md#quick-start
+  prd:
+  - FR2
+  tests:
+  - tests/test_config.py
+- id: RYUO-003
+  title: Custom readouts
+  description: Any hwmon sensor, file or command shown as a widget under your own label.
+  implemented: true
+  status: shipped
+  surface: cli
+  link: src/ryuoctl/readouts.py
+  docs: README.md#custom-readouts
+  prd:
+  - FR2
+- id: RYUO-004
+  title: Colours and colour modes
+  description: Title and content colours with static, thermal and rainbow modes.
+  implemented: true
+  status: shipped
+  surface: cli
+  link: src/ryuoctl/config.py
+  docs: README.md#quick-start
+  prd:
+  - FR3
+  tests:
+  - tests/test_config.py
+- id: RYUO-005
+  title: Screen settings
+  description: On/off, brightness, temperature unit, layout and clock time zone.
+  implemented: true
+  status: shipped
+  surface: cli
+  link: src/ryuoctl/cli.py
+  docs: config.example.toml
+  prd:
+  - FR3
+  tests:
+  - tests/test_config.py
+- id: RYUO-006
+  title: Media upload and conversion
+  description: Uploads images and GIFs unchanged and re-encodes videos to 2240x1080 HEVC over adb.
+  implemented: true
+  status: shipped
+  surface: cli
+  link: src/ryuoctl/media.py
+  docs: README.md#your-own-images-and-videos
+  prd:
+  - FR4
+  - NFR3
+  tests:
+  - tests/test_media.py
+- id: RYUO-007
+  title: Playlists, split layout and media delete
+  description: Playlists and play modes for both zones, and deleting media on the cooler.
+  implemented: true
+  status: shipped
+  surface: cli
+  link: src/ryuoctl/cli.py
+  docs: README.md#your-own-images-and-videos
+  prd:
+  - FR4
+- id: RYUO-008
+  title: Live dashboard
+  description: A full-panel renderer run on the cooler with app_process and fed telemetry over an adb-forwarded
+    socket.
+  implemented: true
+  status: shipped
+  surface: cli
+  link: src/ryuoctl/dash.py
+  docs: README.md#the-live-dashboard
+  prd:
+  - FR5
+  - NFR3
+  - NFR4
+  tests:
+  - tests/test_dash.py
+- id: RYUO-009
+  title: Background service
+  description: A systemd user service that survives unplug, suspend and reboot, hot-reloads config and
+    holds a single-instance lock.
+  implemented: true
+  status: shipped
+  surface: cli
+  link: src/ryuoctl/daemon.py
+  docs: README.md#install
+  prd:
+  - FR6
+  tests:
+  - tests/test_runtime.py
+  - tests/test_device.py
+- id: RYUO-010
+  title: Prometheus exporter
+  description: Optional /metrics endpoint for the PC and the cooler, on loopback by default.
+  implemented: true
+  status: shipped
+  surface: api
+  link: src/ryuoctl/metrics.py
+  docs: README.md#prometheus-and-grafana
+  prd:
+  - FR7
+  - NFR5
+  tests:
+  - tests/test_metrics.py
+- id: RYUO-011
+  title: Prometheus and Grafana stack
+  description: A compose stack with Prometheus and a generated Grafana dashboard.
+  implemented: true
+  status: shipped
+  surface: infra
+  link: monitoring/compose.yml
+  docs: README.md#prometheus-and-grafana
+  prd:
+  - FR7
+- id: RYUO-012
+  title: Desktop app
+  description: A GTK 4 / libadwaita app with Status, Screen, Widgets, Media, Dashboard and Sensors pages
+    and a live panel screenshot.
+  implemented: true
+  status: shipped
+  surface: ui
+  link: src/ryuoctl/gui/window.py
+  docs: README.md#desktop-app-flatpak
+  prd:
+  - FR8
+- id: RYUO-013
+  title: Monitor page
+  description: A btop-style live view of CPU, GPU, memory, network and disk inside the app.
+  implemented: true
+  status: shipped
+  surface: ui
+  link: src/ryuoctl/gui/page_monitor.py
+  docs: README.md#desktop-app-flatpak
+  prd:
+  - FR8
+- id: RYUO-014
+  title: Install and packaging
+  description: Single-file pyz with a checksum-verified installer, pipx, Flatpak, Arch PKGBUILD and a
+    udev rule.
+  implemented: true
+  status: shipped
+  surface: infra
+  link: install.sh
+  docs: README.md#install
+  prd:
+  - FR9
+  - NFR1
+  - NFR2
+- id: RYUO-015
+  title: Diagnostics and attribution
+  description: status, sensors, config edit/validate, and the FoxPodZ attribution in `ryuoctl about`.
+  implemented: true
+  status: shipped
+  surface: cli
+  link: src/ryuoctl/cli.py
+  docs: README.md#troubleshooting
+  prd:
+  - FR10
+  - FR11
+  - NFR6
+  tests:
+  - tests/test_config.py
+- id: RYUO-016
+  title: Night schedule and idle-aware screen
+  description: Lower brightness or turn the screen off during set hours and while the session is idle
+    or locked.
+  implemented: false
+  status: planned
+  surface: cli
+  docs: PRD.md
+  prd:
+  - FR12
+  - NFR4
+  tags:
+  - deep-dive
+- id: RYUO-017
+  title: Device report and support matrix
+  description: '`ryuoctl report` collects a privacy-safe hardware bundle; the README lists verified Ryuo
+    IV variants.'
+  implemented: false
+  status: planned
+  surface: cli
+  docs: PRD.md
+  prd:
+  - FR13
+  tags:
+  - deep-dive
