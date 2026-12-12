@@ -8,11 +8,16 @@ The screen holds a host's configuration only while it keeps receiving
 It survives unplugs, host suspend and cooler reboots by reconnecting, and it
 re-reads the config file whenever it changes, applying the cheapest command
 that covers the change (brightness / temperature / preset / full config).
+
+It stays out of the way of games: it runs at the lowest CPU priority, sleeps
+between ticks instead of polling, and in game mode (gaming.py) it updates the
+screen less often and pauses the rainbow animation.
 """
 
 from __future__ import annotations
 
 import os
+import select
 import signal
 import sys
 import time
@@ -23,6 +28,7 @@ from . import proto
 from . import runtime
 from .dash import Dash, DashError
 from .device import Device, DeviceError, DeviceGone, find_devices
+from .gaming import GameDetector
 from .readouts import Readouts
 from .sensors import Sensors
 
@@ -41,6 +47,7 @@ DASH_RETRY = 30.0              # seconds between attempts to (re)start the dashb
 
 
 LOCK_RETRY = 5.0               # seconds between checks while another service holds the lock
+STOP_POLL = 1.0                # seconds between checks for `ryuoctl stop`'s request file
 
 
 def log(msg: str) -> None:
@@ -68,6 +75,12 @@ class Daemon:
         self._dash_fps = 0
         self._dash_retry_at = 0.0
         self.metrics = None             # metrics.Exporter while [metrics] is enabled
+        self.game = GameDetector()
+        self.gaming = False
+        # A signal handler writes to this pipe, so a sleeping service wakes at once.
+        self._wake_r, self._wake_w = os.pipe()
+        os.set_blocking(self._wake_r, False)
+        os.set_blocking(self._wake_w, False)
 
     # ------------------------------------------------------------ setup
     def _stat(self) -> float:
@@ -88,6 +101,30 @@ class Daemon:
             self._mtime = -1            # force a reload on the next tick
         else:
             self.running = False
+        if self._wake_w >= 0:
+            try:
+                os.write(self._wake_w, b"!")
+            except OSError:
+                pass                    # pipe full: a wake-up is already pending
+
+    @staticmethod
+    def _lower_priority() -> None:
+        """Run as the lowest-priority CPU work, so games get every cycle they want.
+
+        Nice 19 and SCHED_BATCH apply to this thread and everything it starts
+        later (the metrics threads, adb). The service needs about a millisecond
+        a second, so it keeps the screen fed even when a game loads every core.
+        The systemd units ask for the same; this covers `ryuoctl run` by hand
+        and unit files written by older versions.
+        """
+        try:
+            os.setpriority(os.PRIO_PROCESS, 0, 19)
+        except OSError:
+            pass
+        try:
+            os.sched_setscheduler(0, os.SCHED_BATCH, os.sched_param(0))
+        except (OSError, AttributeError):
+            pass
 
     # ------------------------------------------------------------ state file
     def _write_state(self, **kw) -> None:
@@ -218,15 +255,15 @@ class Daemon:
             log(f"config not reloaded: {e}")
             return
         old, self.cfg = self.cfg, new
-        if old["telemetry"] != new["telemetry"] or old["readout"] != new["readout"]:
+        sensors_changed = cfgmod.sensor_settings(old) != cfgmod.sensor_settings(new)
+        if sensors_changed or old["readout"] != new["readout"]:
             try:
                 self._build_sources()
             except cfgmod.ConfigError as e:
                 log(f"config not reloaded: {e}")
                 self.cfg = old
                 return
-        if (old["metrics"], old["telemetry"], old["readout"]) != \
-                (new["metrics"], new["telemetry"], new["readout"]):
+        if sensors_changed or (old["metrics"], old["readout"]) != (new["metrics"], new["readout"]):
             self._stop_metrics()
             self._start_metrics()
         elif self.metrics and old["screen"] != new["screen"]:
@@ -263,10 +300,10 @@ class Daemon:
         self.dev.drain()
         started = time.monotonic()
         self._push_config()
-        interval = self.cfg["telemetry"]["interval"]
         next_tick = time.monotonic()
         while self.running:
             info = self._telemetry()
+            self._update_game_mode(info)
             self.dev.send(proto.POST, proto.RES_ALL, info)
             if (title := self._title_color(info)) and title != self._last_title:
                 self._preset(title)
@@ -274,16 +311,48 @@ class Daemon:
             self._dash_tick(info)
             self._write_state(connected=True, device=self.dev.info.hidraw,
                               telemetry=info, replies=self.dev.replies,
-                              dash=bool(self.dash and self.dash.alive()))
+                              dash=bool(self.dash and self.dash.alive()), game=self.gaming)
             if time.monotonic() - (self.dev.last_reply or started) > REPLY_WATCHDOG:
                 # SerialService can crash and restart on the cooler; reopen and resend config
                 raise DeviceGone("device stopped replying")
             self._maybe_reload()
-            interval = self.cfg["telemetry"]["interval"]
+            interval = self._interval()
             next_tick += interval
             self._idle_until(next_tick)
             if time.monotonic() - next_tick > interval * 3:   # suspended / stalled
                 next_tick = time.monotonic()
+
+    def _interval(self) -> float:
+        t = self.cfg["telemetry"]
+        if self.gaming:
+            return max(t["interval"], t["game_interval"])
+        return t["interval"]
+
+    def _update_game_mode(self, info: dict) -> None:
+        if not self.cfg["telemetry"]["game_mode"]:
+            self.game.reset()
+            on = False
+        else:
+            on = self.game.update(float(info["gpu"].get("load") or 0))
+        if on != self.gaming:
+            self.gaming = on
+            log(f"game mode on (GPU busy): updating every {self._interval():g} s" if on
+                else "game mode off")
+
+    def _nap(self, secs: float) -> None:
+        """Sleep up to `secs`; a signal (stop, reload) cuts it short."""
+        if secs <= 0:
+            return
+        try:
+            ready, _, _ = select.select([self._wake_r], [], [], secs)
+        except InterruptedError:
+            return
+        if ready:
+            try:
+                while os.read(self._wake_r, 64):
+                    pass
+            except (BlockingIOError, OSError):
+                pass
 
     def _idle_until(self, deadline: float) -> None:
         s = self.cfg["screen"]
@@ -291,15 +360,15 @@ class Daemon:
             left = deadline - time.monotonic()
             if left <= 0:
                 return
-            if s["color_mode"] == "rainbow":
+            if s["color_mode"] == "rainbow" and not self.gaming:
                 step = 1 / RAINBOW_MAX_PER_SEC
-                time.sleep(min(step, left))
+                self._nap(min(step, left))
                 self._hue = (self._hue + float(s["rainbow_speed"]) * step) % 1.0
                 if deadline - time.monotonic() > 0.15:
                     self._preset(proto.hsv_hex(self._hue))
                     self.dev.drain()
             else:
-                time.sleep(min(0.25, left))
+                self._nap(min(STOP_POLL, left))
             self._check_stop()
 
     def _check_stop(self) -> None:
@@ -324,6 +393,7 @@ class Daemon:
     def run(self) -> int:
         for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             signal.signal(sig, self._signal)
+        self._lower_priority()
         lock = runtime.ServiceLock()
         if not self._take_lock(lock):
             return 0
@@ -335,6 +405,9 @@ class Daemon:
             self._stop_metrics()
             runtime.clear_state()
             lock.release()
+            w, self._wake_w = self._wake_w, -1      # the handlers stay installed
+            os.close(w)
+            os.close(self._wake_r)
 
     def _run_locked(self) -> int:
         where = " (Flatpak)" if runtime.in_flatpak() else ""
@@ -376,7 +449,7 @@ class Daemon:
 
     def _sleep(self, secs: float, honour_stop: bool = True) -> None:
         end = time.monotonic() + secs
-        while self.running and time.monotonic() < end:
-            time.sleep(0.2)
+        while self.running and (left := end - time.monotonic()) > 0:
+            self._nap(min(STOP_POLL, left))
             if honour_stop:
                 self._check_stop()

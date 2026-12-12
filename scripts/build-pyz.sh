@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-cp -r src/ryuoctl "$stage/"
+cp -R src/ryuoctl "$stage/"
 cp LICENSE NOTICE.md "$stage/ryuoctl/"
 find "$stage" -name __pycache__ -prune -exec rm -rf {} +
 mkdir -p dist

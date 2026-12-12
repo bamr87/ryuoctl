@@ -34,11 +34,25 @@ class Config(unittest.TestCase):
     def test_bad_values(self):
         for sec, key, val in [("screen", "brightness", 103), ("screen", "title_color", "red"),
                               ("screen", "widgets", ["a"] * 7), ("screen", "media", ["../x.mp4"]),
-                              ("telemetry", "interval", 30), ("screen", "nope", 1)]:
+                              ("telemetry", "interval", 30), ("screen", "nope", 1),
+                              ("telemetry", "game_mode", "yes"), ("telemetry", "game_interval", 0.5),
+                              ("telemetry", "game_interval", 6), ("telemetry", "game_interval", True)]:
             x = self.cfg()
             x[sec][key] = val
             with self.assertRaises((c.ConfigError, ValueError), msg=key):
                 c.validate(x)
+
+    def test_game_mode_is_on_by_default(self):
+        t = self.cfg()["telemetry"]
+        self.assertIs(t["game_mode"], True)
+        self.assertEqual(t["game_interval"], 2.0)
+
+    def test_sensor_settings_ignore_timing_keys(self):
+        a, b = self.cfg(), self.cfg()
+        b["telemetry"].update(interval=2.0, game_mode=False, game_interval=4)
+        self.assertEqual(c.sensor_settings(a), c.sensor_settings(b))
+        b["telemetry"]["gpu"] = "none"
+        self.assertNotEqual(c.sensor_settings(a), c.sensor_settings(b))
 
     def test_too_many_media_names_do_not_fit(self):
         x = self.cfg()
