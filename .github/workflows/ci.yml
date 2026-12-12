@@ -30,6 +30,19 @@ jobs:
         if: matrix.python == '3.14'
         run: shellcheck install.sh scripts/*.sh
 
+  firmware:
+    # The ESP32 sensor firmware in firmware/ (imported from bamr87/sensor-mesh):
+    # its portable C payload core, built and tested on the host with gcc.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: firmware
+    steps:
+      - uses: actions/checkout@v5
+      - name: Host test (payload encoder)
+        run: gcc -Wall -Wextra -Ilib/payload test/test_payload.c lib/payload/payload.c -o "$RUNNER_TEMP/test_payload" && "$RUNNER_TEMP/test_payload"
+
   renderer:
     # Proves android/RyuoDash.java still compiles to the dex jar ryuoctl ships.
     # (The committed jar is what gets released; rebuild it with
