@@ -201,6 +201,17 @@ The screen is a Rockchip RK3562 running Android 13. It talks to the PC as a USB 
 | `monitoring/` | Prometheus + Grafana stack and the dashboard's generator |
 | `gui/` | The desktop app (GTK 4 + libadwaita): edits the config, reads the state, manages the service over systemd's D-Bus API |
 | `packaging/flatpak/` | Flatpak manifest, desktop entry, AppStream metadata and icon |
+| `firmware/` | ESP32 sensor firmware that publishes readings as JSON over MQTT (see below) |
+
+## Sensor firmware
+
+`firmware/` holds the ESP32 sensor firmware that was [bamr87/sensor-mesh](https://github.com/bamr87/sensor-mesh), imported with its full history: cheap ESP32 nodes read environment sensors and publish JSON over MQTT, with a portable C core you can test on the PC. It is a separate program with its own [README](firmware/README.md), roadmap ([PRD](firmware/PRD.md)) and MIT licence, and nothing in the ryuoctl package, the single-file app or the Flatpak depends on it.
+
+```bash
+cd firmware
+gcc -Wall -Wextra -Ilib/payload test/test_payload.c lib/payload/payload.c -o /tmp/test_payload && /tmp/test_payload
+pio run                                                     # firmware for esp32dev (PlatformIO)
+```
 
 ## Development
 
@@ -216,7 +227,7 @@ RYUOCTL_GUI_SHOTS=~/.var/app/io.github.bamr87.Ryuoctl/shots RYUOCTL_GUI_SHOT_DEL
 
 ## Credits and licence
 
-GPL-3.0-or-later. Protocol research and `proto.py` by **FoxPodZ (foxpodz.de)**: <https://github.com/foxpodz/ryuo-iv-screen>. See [NOTICE.md](NOTICE.md); `ryuoctl about` shows the same credits.
+GPL-3.0-or-later, except `firmware/`, which is MIT ([firmware/LICENSE](firmware/LICENSE)). Protocol research and `proto.py` by **FoxPodZ (foxpodz.de)**: <https://github.com/foxpodz/ryuo-iv-screen>. See [NOTICE.md](NOTICE.md); `ryuoctl about` shows the same credits.
 
 The dashboard layer technique (an `app_process` SurfaceControl layer on the cooler) follows the stream receiver in [shorti1996/ryuo-display](https://github.com/shorti1996/ryuo-display). That project is a fuller desktop app with a web UI, tray icon and second-monitor mode.
 
