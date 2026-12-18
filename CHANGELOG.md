@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The ESP32 sensor firmware from [bamr87/sensor-mesh](https://github.com/bamr87/sensor-mesh) now lives in `firmware/`, with its full history: a portable C payload encoder (host-tested in CI's new `firmware` job) and a PlatformIO skeleton for publishing readings as JSON over MQTT. It is MIT-licensed and built separately; the ryuoctl package, the single-file app and the Flatpak do not include it.
+
 ## 0.3.1 — 2026-12-03
 
 Less work while you play, and a launcher fix.
