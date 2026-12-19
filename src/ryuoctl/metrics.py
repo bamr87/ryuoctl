@@ -218,6 +218,9 @@ class Collector:
             .add(1 if state and state.get("connected") else 0),
             F("ryuoctl_screen_dashboard_running", "gauge", "1 while the live dashboard runs on the cooler")
             .add(1 if state and state.get("dash") else 0),
+            F("ryuoctl_game_mode", "gauge",
+              "1 while the service eases off because the GPU is busy (a game, usually)")
+            .add(1 if state and state.get("game") else 0),
             F("ryuoctl_screen_replies_total", "counter",
               "Replies the screen has sent this session (resets when the service reconnects)")
             .add(state.get("replies") if state else None),
@@ -261,8 +264,11 @@ class Exporter:
 
         self.server = http.server.ThreadingHTTPServer((host, port), Handler)
         self.server.daemon_threads = True
-        self.thread = threading.Thread(target=self.server.serve_forever, name="metrics",
-                                       daemon=True)
+        # serve_forever wakes every poll_interval to check for shutdown(); a
+        # request still wakes it at once. 2 s keeps an idle exporter quiet and
+        # close() quick enough.
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 2.0},
+                                       name="metrics", daemon=True)
         self.thread.start()
 
     @property

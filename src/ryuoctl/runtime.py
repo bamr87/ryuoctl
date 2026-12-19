@@ -137,7 +137,7 @@ def clear_state() -> None:
 # Inside the Flatpak, `systemctl stop` can't reach the service: flatpak moves
 # the sandbox into its own cgroup scope, and systemd's SIGTERM only reaches the
 # outer bwrap. So the app's unit stops the service with `ryuoctl stop`
-# (ExecStop=), which leaves a request here that the service checks a few times
+# (ExecStop=), which leaves a request here that the service checks about once
 # a second. The request names which install it is for, so stopping the
 # Flatpak's unit never stops a command-line service that holds the lock.
 def _kind() -> str:

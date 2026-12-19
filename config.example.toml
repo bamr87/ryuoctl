@@ -45,6 +45,11 @@ gpu_name = ""             # "" = detect from pci.ids
 gpu = "auto"              # "auto" (prefers a discrete card) | "amd" | "intel" | "nvidia" | "none" | "card1"
 disk_path = ""            # disk stats for the filesystem holding this path; "" = your home directory
 memory_speed = 0          # MT/s for "Memory Frequency"; reading it needs root, so set it here
+# Game mode: while the GPU stays busy (over 40% for 5 s; a game, usually) the
+# service updates the screen less often and pauses the rainbow animation. It
+# ends after 20 s under 15%. The dashboard keeps running, at the slower rate.
+game_mode = true
+game_interval = 2.0       # seconds between updates in game mode (1-5)
 
 [dash]
 # A live dashboard drawn by ryuoctl over the whole panel. It needs adb, and

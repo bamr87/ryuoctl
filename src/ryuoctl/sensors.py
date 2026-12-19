@@ -6,6 +6,13 @@ and NVIDIA (nvidia-smi, if installed). Every reading is optional; anything
 that can't be read is sent as 0, which is what ASUS's own software does.
 
 `root` lets tests point the whole module at a fake filesystem tree.
+
+Cost matters: the service samples every second for as long as the PC is on,
+games included. So file lookups (globs, labels) happen once, and the two slow
+sensors are read at most every `slow_ttl` seconds: DIMM temperatures
+(spd5118/jc42 sit on the SMBus, ~2 ms per DIMM) and the NVMe temperature (an
+admin command to the drive, ~1 ms, and it keeps the drive out of its deepest
+power state). Both move slowly.
 """
 
 from __future__ import annotations
@@ -19,6 +26,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .runtime import home_fs_probe
+
+SLOW_TTL = 15.0         # seconds between reads of the slow sensors (DIMM and NVMe temperatures)
 
 
 def _read(p: Path) -> str | None:
@@ -42,9 +51,19 @@ def _num(p: Path) -> float | None:
 class Hwmon:
     path: Path
     name: str
+    _files: dict = field(default_factory=dict, repr=False, compare=False)
 
     def files(self, prefix: str, suffix: str = "_input"):
-        """[(index, label, path)] for e.g. temp*_input, sorted by index."""
+        """[(index, label, path)] for e.g. temp*_input, sorted by index.
+
+        Cached: a driver's sensor files and labels don't change while it is loaded.
+        """
+        key = (prefix, suffix)
+        if key not in self._files:
+            self._files[key] = self._scan(prefix, suffix)
+        return self._files[key]
+
+    def _scan(self, prefix: str, suffix: str):
         out = []
         for f in self.path.glob(f"{prefix}*{suffix}"):
             m = re.fullmatch(rf"{prefix}(\d+){suffix}", f.name)
@@ -88,12 +107,20 @@ class Sensors:
         self.root = Path(root)
         self.disk_path = disk_path or (home_fs_probe() if root == "/" else "/")
         self.memory_speed = memory_speed
+        self.slow_ttl = SLOW_TTL
         self._prev: dict[str, tuple[float, ...]] = {}
+        self._slow_cache: dict[str, tuple[float, object]] = {}
+        self._memo: dict[str, object] = {}
         self.hwmons = self._scan_hwmon()
         self.cpu_name = cpu_name or self._cpu_model()
         self.gpu = self._pick_gpu(gpu, use_nvidia_smi)
         self.gpu_name = gpu_name or (self.gpu.name if self.gpu else "")
         self._disk_block = self._block_for(self.disk_path)
+        self._disk_temp = self._find_disk_temp()
+        self._freq_files = sorted(self._p("/sys/devices/system/cpu").glob(
+            "cpu[0-9]*/cpufreq/scaling_cur_freq"))
+        self._dimm_temps = [f for h in self.hwmons if h.name in ("spd5118", "jc42")
+                            if (f := h.first("temp"))]
 
     # ------------------------------------------------------------ discovery
     def _p(self, path: str) -> Path:
@@ -246,6 +273,34 @@ class Sensors:
             return None
         return src
 
+    # ------------------------------------------------------------ caches
+    def _slow(self, key: str, read):
+        """read(), at most once every `slow_ttl` seconds; the last value in between."""
+        now = time.monotonic()
+        hit = self._slow_cache.get(key)
+        if hit is not None and now - hit[0] < self.slow_ttl:
+            return hit[1]
+        value = read()
+        self._slow_cache[key] = (now, value)
+        return value
+
+    def _once(self, key: str, find):
+        """find() the first time, then its result (a path or None) from then on."""
+        if key not in self._memo:
+            self._memo[key] = find()
+        return self._memo[key]
+
+    def _find_disk_temp(self) -> Path | None:
+        if not self._disk_block:
+            return None
+        dev = self._p(f"/sys/block/{self._disk_block}/device")
+        for h in sorted(list(dev.glob("hwmon/hwmon*")) + list(dev.glob("hwmon*"))):
+            hw = Hwmon(h, _read(h / "name") or "")
+            f = hw.find("temp", "Composite") or hw.first("temp")
+            if f:
+                return f
+        return None
+
     # ------------------------------------------------------------ rates
     def _rate(self, key: str, *values: float) -> tuple[float, ...] | None:
         """Per-second deltas since the previous call with the same key."""
@@ -276,8 +331,7 @@ class Sensors:
                 out["load"] = out["usage"] = round(max(0.0, min(1.0, busy)) * 100)
         temp, pkg = self._cpu_temps()
         out["temperature"], out["temperaturePackage"] = temp, pkg
-        freqs = [_num(f) for f in self._p("/sys/devices/system/cpu").glob("cpu[0-9]*/cpufreq/scaling_cur_freq")]
-        freqs = [x for x in freqs if x]
+        freqs = [x for f in self._freq_files if (x := _num(f))]
         if freqs:
             out["speedAverage"] = round(sum(freqs) / len(freqs) / 1000)
         out["power"] = self._cpu_power()
@@ -325,12 +379,14 @@ class Sensors:
         return 0
 
     def _cpu_voltage(self) -> float:
-        for h in self.hwmons:
-            f = h.find("in", "Vcore", "CPU Core", "VDDCR_CPU", "SVI2_Core", "vddcr_cpu")
-            if f:
-                v = _num(f)
-                if v:
-                    return round(v / 1000, 3)
+        def find():
+            return [f for h in self.hwmons
+                    if (f := h.find("in", "Vcore", "CPU Core", "VDDCR_CPU", "SVI2_Core",
+                                    "vddcr_cpu"))]
+        for f in self._once("vcore", find):
+            v = _num(f)
+            if v:
+                return round(v / 1000, 3)
         return 0
 
     # ------------------------------------------------------------ GPU
@@ -445,11 +501,7 @@ class Sensors:
         total = kv.get("MemTotal", 0) // 1024
         avail = kv.get("MemAvailable", kv.get("MemFree", 0)) // 1024
         used = max(0, total - avail)
-        temps = []
-        for h in self.hwmons:
-            if h.name in ("spd5118", "jc42") and (f := h.first("temp")):
-                if (t := _num(f)):
-                    temps.append(t / 1000)
+        temps = self._slow("dimm", lambda: [t / 1000 for f in self._dimm_temps if (t := _num(f))])
         return {"total": total, "used": used,
                 "load": round(used * 100 / total) if total else 0,
                 "temperature": round(max(temps)) if temps else 0,
@@ -486,12 +538,10 @@ class Sensors:
         blk = self._disk_block
         if not blk:
             return out
-        dev = self._p(f"/sys/block/{blk}/device")
-        for h in sorted(list(dev.glob("hwmon/hwmon*")) + list(dev.glob("hwmon*"))):
-            f = Hwmon(h, _read(h / "name") or "").find("temp", "Composite") or Hwmon(h, "").first("temp")
-            if f and (t := _num(f)):
+        if self._disk_temp:
+            t = self._slow("disk-temp", lambda: _num(self._disk_temp))
+            if t:
                 out["temperature"] = round(t / 1000)
-                break
         stat = _read(self._p(f"/sys/block/{blk}/stat"))
         if stat:
             f = [float(x) for x in stat.split()]
@@ -555,18 +605,18 @@ class Sensors:
             temp = round((_num(f) or 0) / 1000)
         return {"temperature": temp, "chipsetTemperature": chipset}
 
+    def _fan_files(self) -> list[tuple[str, Path]]:
+        gpu_hw = self.gpu.hwmon.path.resolve() if self.gpu and self.gpu.hwmon else None
+        return [(label or f"{h.name} fan{idx}", f)
+                for h in self.hwmons if not (gpu_hw and h.path.resolve() == gpu_hw)
+                for idx, label, f in h.files("fan")]
+
     def fans(self) -> list[dict]:
         """Every hwmon fan on the board, named after its label (or 'chip fanN')."""
         out = []
-        gpu_hw = self.gpu.hwmon.path.resolve() if self.gpu and self.gpu.hwmon else None
-        for h in self.hwmons:
-            if gpu_hw and h.path.resolve() == gpu_hw:
-                continue
-            for idx, label, f in h.files("fan"):
-                v = _num(f)
-                if v is None:
-                    continue
-                name = label or f"{h.name} fan{idx}"
+        for name, f in self._once("fans", self._fan_files):
+            v = _num(f)
+            if v is not None:
                 out.append({"onBoard": True, "name": name, "value": round(v)})
         return out
 

@@ -11,6 +11,7 @@ Control the **ASUS ROG Ryuo IV** cooler's 6.67" AMOLED screen from Linux without
 - **Colours:** static, thermal (labels turn blue, green, yellow or red with temperature) or rainbow.
 - **Your own media.** ryuoctl converts videos to the panel's native 2240×1080 HEVC format and uploads them. It also handles images, GIFs, playlists and the split-screen layout.
 - **Background service.** A systemd user service keeps the screen fed. It survives unplugging, suspend and cooler reboots, and picks up config edits within a second.
+- **Light while you play.** The service runs at the lowest CPU priority and needs about a millisecond a second. When a game keeps the GPU busy, game mode updates the screen every 2 s instead of every second (`telemetry.game_mode`, `telemetry.game_interval`).
 - **A desktop app.** A GTK app, packaged as a Flatpak, covers everything the command line does, adds a live screenshot of the panel, and has a btop-style **Monitor** page with live CPU, GPU, memory, network and disk graphs. It shares one config file with the command line.
 - **No dependencies.** The command line needs only Python 3.11+ and ships as one file, so it works on SteamOS and other read-only-root distributions without root.
 
@@ -39,13 +40,13 @@ The app has seven places to work:
 
 | Page | What it does |
 | --- | --- |
-| Monitor | Live graphs of this PC, sampled by the app itself every 0.25 to 2 s (0.5 s by default, with pause): CPU usage and temperature over 2 minutes with a bar per thread, GPU usage and temperature with VRAM and power against the card's limit, memory with cache and swap, network up and down, disk read, write and use. It works whether or not the background service runs. There is no process list, because the Flatpak can't see the host's processes. |
+| Monitor | Live graphs of this PC, sampled by the app itself every 0.25 to 2 s (0.5 s by default, with pause): CPU usage and temperature over 2 minutes with a bar per thread, GPU usage and temperature with VRAM and power against the card's limit, memory with cache and swap, network up and down, disk read, write and use. It works whether or not the background service runs. It samples only while it can be seen, and pauses while a game runs and the window is in the background. There is no process list, because the Flatpak can't see the host's processes. |
 | Status | A screenshot of the panel, live readings, the background service switch and its log, device and firmware |
 | Screen | On/off, brightness, temperature unit, layout, widget colours and colour mode, clock time zone |
 | Widgets | The six widget slots, and custom readouts |
 | Media | Upload images, GIFs and videos (converted to HEVC with a progress bar), edit the playlists, delete files on the cooler |
 | Dashboard | The live dashboard: on/off, frame rate, accent colour |
-| Sensors and Telemetry (menu, Ctrl+,) | What was detected, names on the screen, update interval, GPU and disk to report, memory speed |
+| Sensors and Telemetry (menu, Ctrl+,) | What was detected, names on the screen, update interval, game mode, GPU and disk to report, memory speed |
 
 The command line is in the Flatpak too: `flatpak run --command=ryuoctl io.github.bamr87.Ryuoctl status`. Inside the sandbox it can only read files in `~/.var/app/io.github.bamr87.Ryuoctl/`, so upload media through the app, or use the standalone `ryuoctl` below.
 

@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from gi.repository import Adw, Gtk
+from gi.repository import Adw, GObject, Gtk
 
 from .. import config as cfgmod
 from .. import proto
@@ -345,6 +345,16 @@ class SensorsPage(Adw.PreferencesPage):
                             subtitle="The screen falls back to standby after ~10 s without data")
         binder.spin(interval, "telemetry", "interval", cast=float, delay=500)
         g.add(interval)
+        game = Adw.SwitchRow(title="Game mode",
+                             subtitle="Update less often while a game keeps the GPU busy")
+        binder.switch(game, "telemetry", "game_mode")
+        g.add(game)
+        game_every = spin_row("Game mode interval (seconds)", 1, 5, 0.5, digits=1,
+                              subtitle="Used while game mode is on")
+        binder.spin(game_every, "telemetry", "game_interval", cast=float, delay=500)
+        game.bind_property("active", game_every, "sensitive",
+                           GObject.BindingFlags.SYNC_CREATE)
+        g.add(game_every)
         values = ["auto", "amd", "intel", "nvidia", "none"]
         cur = binder.store.cfg["telemetry"]["gpu"]
         if cur not in values:

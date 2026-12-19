@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import copy
 import io
+import os
 import unittest
 import zipfile
 
@@ -71,6 +72,9 @@ class SessionStart(unittest.TestCase):
         d = dmod.Daemon.__new__(dmod.Daemon)
         d.cfg = copy.deepcopy(c.DEFAULTS)
         d.running, d._state, d.dev = True, {}, FakeDev()
+        d._wake_r, d._wake_w = os.pipe()
+        self.addCleanup(os.close, d._wake_r)
+        self.addCleanup(os.close, d._wake_w)
         d.sensors = type("S", (), {"cpu_name": "", "gpu_name": ""})()
         d._write_state = lambda **kw: None
         old = (dmod.RESET_SILENCE, dmod.SETTLE_AFTER_CONFIG)

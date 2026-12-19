@@ -33,8 +33,25 @@ for ref in org.gnome.Platform//51 org.gnome.Sdk//51; do
 done
 
 mkdir -p "$out"
-"${fb[@]}" --user --install --force-clean --ccache \
+"${fb[@]}" --force-clean --ccache \
   --state-dir="$out/state" --repo="$out/repo" "$out/app" "$manifest"
+
+# Install with this system's flatpak, not with flatpak-builder --install: run
+# from the org.flatpak.Builder Flatpak, that uses the sandbox's own flatpak,
+# which writes its path (/app/bin/flatpak, missing on the host) into the
+# exported launcher, and the app then won't start from the menu.
+remote=ryuoctl-origin
+url="file://$PWD/$out/repo"
+if grep -qx "$remote" <<<"$(flatpak --user remotes --columns=name)"; then
+  flatpak --user remote-modify --no-gpg-verify --url="$url" "$remote"
+else
+  flatpak --user remote-add --no-gpg-verify "$remote" "$url"
+fi
+if [ "$(flatpak --user info --show-origin "$app_id" 2>/dev/null)" = "$remote" ]; then
+  flatpak --user update -y --noninteractive "$app_id"
+else
+  flatpak --user install -y --noninteractive --reinstall "$remote" "$app_id"
+fi
 
 if [ "$bundle" = 1 ]; then
   mkdir -p dist

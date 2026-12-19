@@ -92,6 +92,14 @@ class FakeAmdBox(unittest.TestCase):
         names = {f["name"]: f["value"] for f in self.s.fans()}
         self.assertEqual(names, {"CPU": 900, "nct6799 fan2": 2900})   # GPU fan not duplicated
 
+    def test_dimm_temperature_is_read_at_most_every_slow_ttl(self):
+        self.assertEqual(self.s.memory()["temperature"], 36)
+        dimm = next(self.root.glob("sys/class/hwmon/hwmon4/temp1_input"))
+        write(dimm.resolve(), "41000")
+        self.assertEqual(self.s.memory()["temperature"], 36)      # cached: an SMBus read is slow
+        self.s.slow_ttl = 0
+        self.assertEqual(self.s.memory()["temperature"], 41)
+
     def test_sample_has_every_key_the_device_expects(self):
         s = self.s.sample()
         self.assertEqual(set(s), {"network", "memory", "cpu", "gpu", "disk", "fans",

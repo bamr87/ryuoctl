@@ -17,6 +17,7 @@ from . import config as cfgmod
 from . import proto
 from . import runtime
 from .device import Device, DeviceError, DeviceGone, find_devices
+from .gui import APP_ID
 
 ABOUT = f"""ryuoctl {__version__} -- Linux control for the ASUS ROG Ryuo IV cooler screen
 https://github.com/bamr87/ryuoctl
@@ -37,6 +38,14 @@ Not affiliated with or endorsed by ASUS or Baiyi. ROG and Ryuo are trademarks
 of ASUSTeK Computer Inc.
 """
 
+# A background helper: it gives way to games and everything else. The service
+# lowers its own priority too (daemon.py); these lines cover what it can't
+# set for itself, like the I/O class.
+UNIT_PRIORITY = """Nice=19
+CPUSchedulingPolicy=batch
+IOSchedulingClass=idle
+"""
+
 UNIT_TEMPLATE = """[Unit]
 Description=ASUS ROG Ryuo IV screen telemetry (ryuoctl)
 Documentation=https://github.com/bamr87/ryuoctl
@@ -47,13 +56,32 @@ ExecStart={exec_start} run
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=5
-
+""" + UNIT_PRIORITY + """
 [Install]
 WantedBy=default.target
 """
 
 # The unit the desktop app (Flatpak) installs for its own background service.
 FLATPAK_UNIT = "ryuoctl-flatpak.service"
+
+FLATPAK_UNIT_TEXT = f"""[Unit]
+Description=ASUS ROG Ryuo IV screen telemetry (ryuoctl app)
+Documentation=https://github.com/bamr87/ryuoctl
+
+[Service]
+Type=simple
+# --die-with-parent: nothing in the sandbox outlives the unit. ExecStop lets the
+# service send its goodbye to the screen first; systemd's own SIGTERM only
+# reaches flatpak's outer bwrap, never the service inside the sandbox.
+ExecStart=flatpak run --die-with-parent --command=ryuoctl {APP_ID} run
+ExecStop=flatpak run --command=ryuoctl {APP_ID} stop
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=5
+{UNIT_PRIORITY}
+[Install]
+WantedBy=default.target
+"""
 
 UDEV_RULE = """# ryuoctl: let the locally logged-in user reach the ASUS ROG Ryuo IV screen.
 # Matches on product id 1c76 together with a vendor id; never widen this to
@@ -165,7 +193,8 @@ def cmd_status(a) -> int:
     if st:
         where = "Flatpak app's service" if st.get("flatpak") else f"pid {st.get('pid', '?')}"
         print(f"service    running ({where}), "
-              f"{'connected' if st.get('connected') else 'waiting for device'}")
+              f"{'connected' if st.get('connected') else 'waiting for device'}"
+              f"{'; game mode (GPU busy, updating less often)' if st.get('game') else ''}")
     else:
         print("service    not running")
     dash_on = cfgmod.load()["dash"]["enabled"]
