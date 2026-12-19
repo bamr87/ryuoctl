@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: a failed or interrupted video conversion no longer leaves a `ryuoctl-*` directory (with the partial HEVC file) in the temp directory; a directory the caller passed as `out_dir` is kept. With a progress callback, ffmpeg's stderr now goes to a temporary file instead of a second pipe, so a decoder that prints a lot of errors can no longer deadlock the conversion.
 - The ESP32 sensor firmware from [bamr87/sensor-mesh](https://github.com/bamr87/sensor-mesh) now lives in `firmware/`, with its full history: a portable C payload encoder (host-tested in CI's new `firmware` job) and a PlatformIO skeleton for publishing readings as JSON over MQTT. It is MIT-licensed and built separately; the ryuoctl package, the single-file app and the Flatpak do not include it.
 
 ## 0.3.1 — 2026-12-03

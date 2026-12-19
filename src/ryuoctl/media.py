@@ -107,7 +107,21 @@ def convert(src: Path, target: str = "full", *, codec: str = "libx265",
     if not ffmpeg:
         raise MediaError("ffmpeg not found; install it or pass --no-convert with a ready-made HEVC .mp4")
     w, h = SIZES[target]
+    created = out_dir is None
     out_dir = out_dir or Path(tempfile.mkdtemp(prefix="ryuoctl-"))
+    try:
+        dst = _encode(ffmpeg, src, out_dir, w, h, codec, crf, progress)
+    except BaseException:
+        # A failed or interrupted encode leaves a partial file behind; the
+        # directory is ours to remove only if we created it.
+        if created:
+            shutil.rmtree(out_dir, ignore_errors=True)
+        raise
+    return dst
+
+
+def _encode(ffmpeg: str, src: Path, out_dir: Path, w: int, h: int, codec: str, crf: int,
+            progress: Callable[[float], None] | None) -> Path:
     dst = out_dir / (Path(safe_name(src.name)).stem + ".mp4")
     vf = (f"scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,"
           f"setsar=1,crop={w}:{h}")
@@ -122,14 +136,25 @@ def convert(src: Path, target: str = "full", *, codec: str = "libx265",
         rc, detail = r.returncode, ""
     else:
         total = _duration(src)
-        proc = subprocess.Popen(cmd[:4] + ["-nostats", "-progress", "pipe:1"] + cmd[4:],
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        for line in proc.stdout:
-            key, _, val = line.strip().partition("=")
-            if key == "out_time_us" and val.isdigit():
-                progress(min(1.0, int(val) / 1e6 / total) if total else -1)
-        detail = proc.stderr.read().strip()
-        rc = proc.wait()
+        # stderr goes to a file, not a second pipe: reading stdout to EOF while
+        # ffmpeg blocks on a full stderr pipe would deadlock both processes.
+        with tempfile.TemporaryFile(mode="w+", errors="replace") as err:
+            proc = subprocess.Popen(cmd[:4] + ["-nostats", "-progress", "pipe:1"] + cmd[4:],
+                                    stdout=subprocess.PIPE, stderr=err, text=True)
+            try:
+                for line in proc.stdout:
+                    key, _, val = line.strip().partition("=")
+                    if key == "out_time_us" and val.isdigit():
+                        progress(min(1.0, int(val) / 1e6 / total) if total else -1)
+            except BaseException:
+                proc.kill()
+                proc.wait()
+                raise
+            finally:
+                proc.stdout.close()
+            rc = proc.wait()
+            err.seek(0)
+            detail = err.read().strip()
     if rc != 0 or not dst.exists():
         raise MediaError(f"ffmpeg failed converting {src.name}" + (f": {detail}" if detail else ""))
     return dst
