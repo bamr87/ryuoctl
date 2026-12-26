@@ -12,6 +12,9 @@ that covers the change (brightness / temperature / preset / full config).
 It stays out of the way of games: it runs at the lowest CPU priority, sleeps
 between ticks instead of polling, and in game mode (gaming.py) it updates the
 screen less often and pauses the rainbow animation.
+
+The fan lights (lights.py) run on their own thread, whether or not the screen
+is connected.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ from . import runtime
 from .dash import Dash, DashError
 from .device import Device, DeviceError, DeviceGone, find_devices
 from .gaming import GameDetector
+from .lights import Lights
 from .readouts import Readouts
 from .sensors import Sensors
 
@@ -75,6 +79,7 @@ class Daemon:
         self._dash_fps = 0
         self._dash_retry_at = 0.0
         self.metrics = None             # metrics.Exporter while [metrics] is enabled
+        self.lights: Lights | None = None       # while [lights] is enabled
         self.game = GameDetector()
         self.gaming = False
         # A signal handler writes to this pipe, so a sleeping service wakes at once.
@@ -129,7 +134,8 @@ class Daemon:
     # ------------------------------------------------------------ state file
     def _write_state(self, **kw) -> None:
         self._state.update(kw, pid=os.getpid(), updated=time.time(),
-                           flatpak=runtime.in_flatpak())
+                           flatpak=runtime.in_flatpak(),
+                           lights=self.lights.status() if self.lights else None)
         runtime.write_state(self._state)
 
     # ------------------------------------------------------------ device
@@ -243,6 +249,24 @@ class Daemon:
             self.metrics = None
             log("metrics: stopped")
 
+    # ------------------------------------------------------------ fan lights
+    def _sync_lights(self) -> None:
+        """Start, update or stop the fan lights to match the config."""
+        if self.cfg["lights"]["enabled"]:
+            if self.lights:
+                self.lights.update(self.cfg)
+            else:
+                self.lights = Lights(self.cfg, log=log).start()
+                self.lights.set_gaming(self.gaming)
+        else:
+            self._stop_lights()
+
+    def _stop_lights(self) -> None:
+        if self.lights:
+            self.lights.close()
+            self.lights = None
+            log("lights: stopped")
+
     # ------------------------------------------------------------ reload
     def _maybe_reload(self) -> None:
         m = self._stat()
@@ -271,7 +295,9 @@ class Daemon:
             self._start_metrics()
         so, sn = old["screen"], new["screen"]
         changed = {k for k in sn if sn[k] != so[k]}
-        sections = [sec for sec in ("telemetry", "dash", "metrics", "readout") if old[sec] != new[sec]]
+        if old != new:
+            self._sync_lights()            # the screen's colours and [telemetry] matter to it too
+        sections = [sec for sec in ("telemetry", "dash", "metrics", "lights", "readout") if old[sec] != new[sec]]
         log(f"config changed: {', '.join(sorted(changed) + sections) or 'nothing'}")
         if not self.dev:
             return
@@ -336,6 +362,8 @@ class Daemon:
             on = self.game.update(float(info["gpu"].get("load") or 0))
         if on != self.gaming:
             self.gaming = on
+            if self.lights:
+                self.lights.set_gaming(on)
             log(f"game mode on (GPU busy): updating every {self._interval():g} s" if on
                 else "game mode off")
 
@@ -400,8 +428,10 @@ class Daemon:
         runtime.clear_stop_request()                # a stale one from an earlier run
         try:
             self._start_metrics()
+            self._sync_lights()
             return self._run_locked()
         finally:
+            self._stop_lights()
             self._stop_metrics()
             runtime.clear_state()
             lock.release()
@@ -415,6 +445,9 @@ class Daemon:
             f"GPU {self.sensors.gpu_name!r}")
         waiting_logged = False
         while self.running:
+            # before connecting, so that every retry picks up changes: the fan
+            # lights must obey the config however the screen is failing
+            self._maybe_reload()
             try:
                 self.dev = self._connect()
                 if not self.dev:
@@ -423,7 +456,6 @@ class Daemon:
                         waiting_logged = True
                     self._write_state(connected=False)
                     self._sleep(RECONNECT_DELAY)
-                    self._maybe_reload()
                     continue
                 waiting_logged = False
                 self._session()
@@ -433,6 +465,7 @@ class Daemon:
                 self._sleep(RECONNECT_DELAY)
             except DeviceError as e:
                 log(f"device error: {e}; retrying")
+                self._write_state(connected=False)
                 self._sleep(RECONNECT_DELAY)
             finally:
                 self._stop_dash()

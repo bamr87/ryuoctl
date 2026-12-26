@@ -85,11 +85,13 @@ WantedBy=default.target
 
 UDEV_RULE = """# ryuoctl: let the locally logged-in user reach the ASUS ROG Ryuo IV screen.
 # Matches on product id 1c76 together with a vendor id; never widen this to
-# vendor 0b05 alone, which also matches the motherboard's Aura LED controller.
+# vendor 0b05 alone, which also matches keyboards, mice and other ASUS devices.
 KERNEL=="hidraw*", ATTRS{idVendor}=="0b05", ATTRS{idProduct}=="1c76", TAG+="uaccess"
 KERNEL=="hidraw*", ATTRS{idVendor}=="1c75", ATTRS{idProduct}=="1c76", TAG+="uaccess"
 SUBSYSTEM=="usb", ATTR{idVendor}=="0b05", ATTR{idProduct}=="1c76", TAG+="uaccess"
 SUBSYSTEM=="usb", ATTR{idVendor}=="1c75", ATTR{idProduct}=="1c76", TAG+="uaccess"
+# The motherboard's AURA LED controller, for the cooler's fan lights ([lights]).
+KERNEL=="hidraw*", ATTRS{idVendor}=="0b05", ATTRS{idProduct}=="1bed", TAG+="uaccess"
 """
 
 SET_KEYS = {
@@ -115,6 +117,27 @@ SET_KEYS = {
     "dash-accent": ("dash", "accent", str),
     "metrics": ("metrics", "enabled", lambda v: _bool(v)),
     "metrics-listen": ("metrics", "listen", str),
+    "lights-mode": ("lights", "mode", str.lower),
+    "lights-color": ("lights", "color", str),
+    "lights-brightness": ("lights", "brightness", int),
+    "lights-saturation": ("lights", "saturation", int),
+    "lights-cycle": ("lights", "cycle_seconds", float),
+    "lights-breathe": ("lights", "breathe_seconds", float),
+    "lights-thermal-source": ("lights", "thermal_source", str),
+    "lights-cool-temp": ("lights", "cool_temp", float),
+    "lights-hot-temp": ("lights", "hot_temp", float),
+    "lights-music": ("lights", "music", lambda v: _bool(v)),
+    "lights-music-style": ("lights", "music_style", str),
+    "lights-music-floor": ("lights", "music_floor", int),
+    "lights-music-decay": ("lights", "music_decay", float),
+    "lights-music-hue-kick": ("lights", "music_hue_kick", float),
+    "lights-music-silence": ("lights", "music_silence", float),
+    "lights-audio-source": ("lights", "audio_source", str),
+    "lights-fps": ("lights", "fps", int),
+    "lights-exit-color": ("lights", "exit_color", str),
+    "lights-controller": ("lights", "controller", str.lower),
+    "lights-channel": ("lights", "channel", int),
+    "lights-leds": ("lights", "leds", int),
 }
 
 
@@ -138,6 +161,26 @@ def _open() -> Device:
         raise DeviceGone("no Ryuo IV screen found (USB product id 1c76). Is the cooler's "
                          "USB cable connected to a motherboard header?")
     return Device(devs[0])
+
+
+def _lights_text(cfg: dict, st: dict | None) -> str:
+    """One line on the fan lights, for `status` and `lights status`."""
+    if not cfg["lights"]["enabled"]:
+        return "not controlled (`ryuoctl lights enable`)"
+    what = cfg["lights"]["mode"] + (" + music" if cfg["lights"]["music"] else "")
+    if st is None:
+        return f"{what} (waiting for the service)"
+    now = st.get("lights")
+    if not now:
+        return f"{what} (the running service hasn't started them; if it is older than 0.4, restart it)"
+    if now.get("error"):
+        return f"{what} -- NOT WORKING: {now['error']}"
+    text = f"{what}, {now.get('color') or 'starting'} on {now.get('device') or '?'}"
+    if now.get("music_error"):
+        text += f"; can't hear music: {now['music_error']}"
+    elif now.get("music"):
+        text += "; following music"
+    return text
 
 
 def _daemon_state() -> dict | None:
@@ -201,6 +244,7 @@ def cmd_status(a) -> int:
     print(f"dashboard  {'on' if dash_on else 'off'}"
           + (f" ({'running on the cooler' if st and st.get('dash') else 'not running yet'})"
              if dash_on else " (`ryuoctl dash on` for the live dashboard)"))
+    print(f"fan lights {_lights_text(cfgmod.load(), st)}")
     if shutil.which("systemctl"):
         for unit in ("ryuoctl.service", FLATPAK_UNIT):
             en = _systemctl("is-enabled", unit).stdout.strip() or "not installed"
@@ -328,7 +372,10 @@ def cmd_set(a) -> int:
         cfg[sec][key] = parse(a.value)
     except ValueError:
         return err(f"bad value for {a.key}: {a.value!r}")
-    return _save_and_notify(cfg)
+    rc = _save_and_notify(cfg)
+    if rc == 0 and sec == "lights" and not cfg["lights"]["enabled"]:
+        print("note: ryuoctl isn't controlling the fan lights yet; `ryuoctl lights enable` starts it")
+    return rc
 
 
 def cmd_screen(a) -> int:
@@ -354,6 +401,49 @@ def cmd_dash(a) -> int:
     if rc == 0 and a.state == "on":
         print("the dashboard takes a few seconds to start; `ryuoctl service logs` shows progress")
     return rc
+
+
+def cmd_lights(a) -> int:
+    cfg = cfgmod.load()
+    if a.action == "listen":
+        return _lights_listen(cfg, a.seconds)
+    if a.action == "status":
+        from .aura import TESTED, find_controllers
+        print(f"fan lights {_lights_text(cfg, _daemon_state())}")
+        found = find_controllers()
+        for c in found:
+            access = os.access(c.hidraw, os.R_OK | os.W_OK)
+            print(f"controller {c.name or 'AURA'} ({c.usb_id}) at {c.hidraw}, "
+                  f"{'access ok' if access else 'NO PERMISSION -- run `ryuoctl udev-rule`'}"
+                  f"{'' if c.usb_id in TESTED else ', untested with ryuoctl'}")
+        if not found:
+            print("controller NOT FOUND (no ASUS AURA motherboard controller)")
+        return 0
+    cfg["lights"]["enabled"] = a.action == "enable"
+    rc = _save_and_notify(cfg)
+    if rc == 0 and a.action == "disable" and not cfg["lights"]["exit_color"]:
+        print("the fans keep their last colour; for dark fans use "
+              "`ryuoctl lights enable` and `ryuoctl set lights-mode off`")
+    return rc
+
+
+def _lights_listen(cfg: dict, seconds: float) -> int:
+    """Show what the music follower hears. Doesn't touch the lights."""
+    from .lights import AudioCapture
+    audio = AudioCapture(cfg["lights"]["audio_source"], log=lambda m: None).start()
+    end = time.monotonic() + seconds
+    try:
+        while time.monotonic() < end:
+            time.sleep(0.25)
+            if audio.error:
+                return err(audio.error)
+            onset, level = audio.bass.take()
+            heard = audio.playing(time.monotonic(), cfg["lights"]["music_silence"])
+            print(f"{'sound ' if heard else 'silent'}  hit {'#' * round(onset * 20):20}  "
+                  f"level {'#' * round(level * 20):20}", flush=True)
+    finally:
+        audio.close()
+    return 0
 
 
 def cmd_widgets(a) -> int:
@@ -515,7 +605,7 @@ def cmd_about(a) -> int:
 # ------------------------------------------------------------ parser
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="ryuoctl",
-                                description="Control the ASUS ROG Ryuo IV cooler screen on Linux.")
+                                description="Control the ASUS ROG Ryuo IV cooler screen and fan lights on Linux.")
     p.add_argument("--version", action="version", version=f"ryuoctl {__version__}")
     sub = p.add_subparsers(dest="cmd", metavar="COMMAND")
 
@@ -550,6 +640,14 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("dash", help="live dashboard drawn by ryuoctl: on | off | status")
     s.add_argument("state", choices=["on", "off", "status"])
     s.set_defaults(fn=cmd_dash)
+    s = sub.add_parser("lights", help="the cooler's fan lights: enable | disable | status | listen",
+                       description="Effects and colours: `ryuoctl set lights-mode "
+                                   "off|static|breathing|rainbow|thermal`, `ryuoctl set "
+                                   "lights-color '#RRGGBB'`, `ryuoctl set lights-music on`.")
+    s.add_argument("action", choices=["enable", "disable", "status", "listen"])
+    s.add_argument("seconds", nargs="?", type=float, default=15.0,
+                   help="listen: how long to show what the music follower hears")
+    s.set_defaults(fn=cmd_lights)
     s = sub.add_parser("widgets", help="list widget items, or set the six slots")
     s.add_argument("items", nargs="*")
     s.set_defaults(fn=cmd_widgets)

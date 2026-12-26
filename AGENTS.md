@@ -6,7 +6,7 @@ Guidance for AI coding agents (Claude Code, Copilot, Cursor) working in ryuoctl.
 
 ## What this repo is
 
-ryuoctl controls the **ASUS ROG Ryuo IV** cooler's AMOLED screen from Linux, SteamOS included, with no ASUS software. It does telemetry widgets, colours, the user's media, a live dashboard rendered on the cooler, a background systemd user service, a GTK/Flatpak desktop app and a Prometheus exporter. [README.md](README.md) is the user manual. The wire format comes from [FoxPodZ/ryuo-iv-screen](https://github.com/foxpodz/ryuo-iv-screen) (`PROTOCOL.md`). Done means the behaviour is implemented, covered by a hardware-free unit test, and described in README.md and CHANGELOG.md.
+ryuoctl controls the **ASUS ROG Ryuo IV** cooler's AMOLED screen and its fans' lights from Linux, SteamOS included, with no ASUS software. It does telemetry widgets, colours, the user's media, a live dashboard rendered on the cooler, a background systemd user service, a GTK/Flatpak desktop app and a Prometheus exporter. [README.md](README.md) is the user manual. The wire format comes from [FoxPodZ/ryuo-iv-screen](https://github.com/foxpodz/ryuo-iv-screen) (`PROTOCOL.md`). Done means the behaviour is implemented, covered by a hardware-free unit test, and described in README.md and CHANGELOG.md.
 
 ## Stack & commands
 
@@ -26,7 +26,7 @@ CI (`.github/workflows/ci.yml`) runs the tests on Python 3.11–3.14, builds the
 
 ## Layout
 
-- `src/ryuoctl/`: the package. `proto.py` is the wire format, `device.py` is hidraw I/O, `sensors.py` and `readouts.py` gather telemetry, `daemon.py` and `runtime.py` are the service and its lock and state, `config.py` handles TOML load, validate and save, `media.py` handles adb upload and ffmpeg conversion, `dash.py` is the dashboard host side, `metrics.py` is the Prometheus exporter, `cli.py` is the command line, and `gui/` is the GTK app (one `page_*.py` per page).
+- `src/ryuoctl/`: the package. `proto.py` is the wire format, `device.py` is hidraw I/O, `sensors.py` and `readouts.py` gather telemetry, `daemon.py` and `runtime.py` are the service and its lock and state, `config.py` handles TOML load, validate and save, `media.py` handles adb upload and ffmpeg conversion, `dash.py` is the dashboard host side, `aura.py` is the motherboard's AURA controller and `lights.py` the fan light effects, `metrics.py` is the Prometheus exporter, `cli.py` is the command line, and `gui/` is the GTK app (one `page_*.py` per page).
 - `src/ryuoctl/assets/ryuoctl-dash.jar`: the **committed** renderer binary that gets shipped. It is built from `android/RyuoDash.java`.
 - `tests/`: `unittest` suites with fakes in `tests/helpers.py`. No test may need real hardware, adb or ffmpeg.
 - `packaging/`: the udev rule, the systemd unit, the Arch `PKGBUILD` and the Flatpak manifest, metainfo and desktop file.
@@ -40,7 +40,8 @@ CI (`.github/workflows/ci.yml`) runs the tests on Python 3.11–3.14, builds the
 - **No runtime dependencies** in the command line or the service. Use the standard library, and keep GTK imports inside `gui/`.
 - **`proto.py` is third-party code** taken unmodified from FoxPodZ (see [NOTICE.md](NOTICE.md)). Keep its header and the attribution in `ryuoctl about` and the app's About dialog. That is a GPL-3.0 section 7(b) term.
 - **Hardware safety:**
-  - Never widen the udev rule to vendor `0b05` alone, because that also matches the motherboard's Aura controller.
+  - Never widen the udev rule to vendor `0b05` alone, because that also matches keyboards, mice and other ASUS devices. Every line names an exact product id.
+  - `aura.py` sends two packets (static mode, colour) and must never gain the save command (`0x3F`) or a raw write. A controller goes into `aura.TESTED` only after someone has seen it work; until then it is opt-in through `lights.controller`.
   - The cooler's adb is an unauthenticated root shell. Media goes only to `/sdcard/pcMedia/`, and the renderer only to `/data/local/tmp/`. Don't add new `adb shell` commands without saying so in the PR and the README.
   - The config frame must fit one 1024-byte HID report (`config.check_fits`).
 - **Renderer:** when `android/RyuoDash.java` changes, rebuild the jar with `scripts/build-dash.sh` and commit both files in the same PR.

@@ -22,6 +22,10 @@ ryuoctl displays this attribution in `ryuoctl about`. Keep it there, and keep th
 
 The way the dashboard reaches the panel follows the stream receiver in <https://github.com/shorti1996/ryuo-display> (GPL-3.0-or-later): an `app_process` program on the cooler that puts a SurfaceControl layer on layer stack 0 above HomeUI. ryuoctl's `android/RyuoDash.java` is its own code. It copies no source from that project.
 
+## Acknowledgement: OpenRGB
+
+The meaning of the two AURA controller packets in `src/ryuoctl/aura.py`, and the list of related controllers, were checked against [OpenRGB](https://gitlab.com/CalcProgrammer1/OpenRGB) (GPL-2.0-or-later). ryuoctl copies no source from that project.
+
 ## Trademarks
 
 ASUS, ROG and Ryuo are trademarks of ASUSTeK Computer Inc. ryuoctl is not affiliated with or endorsed by ASUS or Baiyi.

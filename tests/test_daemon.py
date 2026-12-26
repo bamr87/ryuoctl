@@ -85,6 +85,49 @@ class Daemon(unittest.TestCase):
         self.assertFalse(self.dmn.running)
 
 
+    def test_lights_follow_the_config_without_a_screen(self):
+        from ryuoctl import config as cfgmod
+        with mock.patch.object(d, "Lights") as lights:
+            running = lights.return_value.start.return_value
+            running.status.return_value = {"mode": "static"}
+            self.dmn._sync_lights()
+            lights.assert_not_called()                     # off by default
+            cfg = cfgmod.load(self.dmn.path)
+            cfg["lights"]["enabled"] = True
+            cfgmod.save(cfg, self.dmn.path)
+            self.dmn._maybe_reload()                       # self.dmn.dev is None: no screen
+            self.assertIs(self.dmn.lights, running)
+            self.dmn._write_state(connected=False)
+            self.assertEqual(self.dmn._state["lights"], {"mode": "static"})
+            cfg["screen"]["title_color"] = "#00FF00"       # the lights may borrow this colour
+            cfgmod.save(cfg, self.dmn.path)
+            self.dmn._mtime = -1
+            self.dmn._maybe_reload()
+            running.update.assert_called_once_with(self.dmn.cfg)
+            cfg["lights"]["enabled"] = False
+            cfgmod.save(cfg, self.dmn.path)
+            self.dmn._mtime = -1
+            self.dmn._maybe_reload()
+            running.close.assert_called_once()
+            self.assertIsNone(self.dmn.lights)
+
+    def test_config_changes_apply_while_the_screen_keeps_failing(self):
+        for error in (d.DeviceError("no permission"), d.DeviceGone("gone")):
+            with self.subTest(error), mock.patch.object(self.dmn, "_connect", side_effect=error), \
+                    mock.patch.object(self.dmn, "_maybe_reload") as reload, \
+                    mock.patch.object(self.dmn, "_write_state") as state:
+                rounds = []
+
+                def sleep(_secs):
+                    rounds.append(1)
+                    self.dmn.running = len(rounds) < 2
+                self.dmn.running = True
+                with mock.patch.object(self.dmn, "_sleep", sleep):
+                    self.dmn._run_locked()
+                self.assertEqual(reload.call_count, 2)     # once per attempt
+                state.assert_called_with(connected=False)
+
+
 class Priority(unittest.TestCase):
     def test_the_service_lowers_its_own_priority(self):
         # in a child process: a lowered priority can't be raised again

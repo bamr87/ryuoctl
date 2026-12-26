@@ -10,6 +10,7 @@ depends=('python>=3.11')
 makedepends=('python-build' 'python-installer' 'python-setuptools' 'python-wheel')
 optdepends=('android-tools: upload your own images and videos'
             'ffmpeg: convert videos for the panel'
+            'libpulse: fan lights that follow music'
             'python-gobject: the desktop app (ryuoctl-gui)'
             'libadwaita: the desktop app (ryuoctl-gui)')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")

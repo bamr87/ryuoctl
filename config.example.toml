@@ -65,6 +65,40 @@ accent = ""               # label colour; "" = screen.title_color
 enabled = false
 listen = "127.0.0.1:9787" # host:port. ":9787" listens on every interface, LAN included
 
+[lights]
+# The LEDs on the cooler's fans. They hang on an RGB header of the motherboard,
+# so this works through the board's ASUS AURA controller, not the cooler's USB
+# cable. All the fans show one colour. Nothing is saved on the board. Don't run
+# OpenRGB at the same time.
+enabled = false           # false = ryuoctl never touches the lights
+mode = "rainbow"          # "off" (dark) | "static" | "breathing" | "rainbow" | "thermal"
+color = ""                # static and breathing: #RRGGBB; "" = screen.title_color
+brightness = 100          # percent
+saturation = 100          # percent; 0 = white
+cycle_seconds = 60.0      # rainbow: one trip round the colour wheel (1-3600)
+breathe_seconds = 6.0     # breathing: one breath (1-60)
+thermal_source = "max"    # thermal: "cpu" | "gpu" | "max"
+cool_temp = 40            # thermal: blue at this many °C and below...
+hot_temp = 85             # ...through green and yellow to red at this many and above
+# Pulse to the bass of whatever the PC is playing, on top of any effect. Needs
+# `parec` (PulseAudio's client tools; works with PipeWire too). The sound is
+# measured in memory, never recorded. `ryuoctl lights listen` shows what it hears.
+music = false
+music_style = "onset"     # "onset" flashes on each bass hit | "level" follows the loudness
+music_floor = 35          # percent brightness between hits
+music_decay = 0.25        # seconds for a flash to fade (0.05-5)
+music_hue_kick = 0.0      # rainbow: jump this far round the wheel per hit (0-0.5; try 0.03)
+music_silence = 2.0       # seconds without sound before the plain effect returns (0.5-60)
+audio_source = ""         # PulseAudio source (`pactl list short sources`); "" = the default output
+fps = 30                  # colour updates per second while something moves (5-60)
+exit_color = ""           # #RRGGBB to leave when the service stops; "" = the last colour
+# Hardware. "auto" uses only controllers ryuoctl was tested with (0b05:1bed).
+# Others that should work the same way: "0b05:18f3", "0b05:1939", "0b05:19af",
+# "0b05:1aa6". Name one to try it; the channel may differ (0-7).
+controller = "auto"
+channel = 0
+leds = 1                  # LEDs on that channel to set (1-16)
+
 # Custom readouts: any number, under any label, as a widget "Fan Speed <label>".
 # The device always draws the unit as RPM.
 #
