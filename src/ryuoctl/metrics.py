@@ -218,6 +218,10 @@ class Collector:
             .add(1 if state and state.get("connected") else 0),
             F("ryuoctl_screen_dashboard_running", "gauge", "1 while the live dashboard runs on the cooler")
             .add(1 if state and state.get("dash") else 0),
+            F("ryuoctl_fan_lights_connected", "gauge",
+              "1 while the service controls the fan lights (absent when they are not enabled)")
+            .add((1 if state["lights"].get("device") else 0)
+                 if state and state.get("lights") else None),
             F("ryuoctl_game_mode", "gauge",
               "1 while the service eases off because the GPU is busy (a game, usually)")
             .add(1 if state and state.get("game") else 0),

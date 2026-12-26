@@ -2,7 +2,10 @@
 # service in one package. Build and install it with scripts/build-flatpak.sh.
 #
 # Permissions, and why:
-#   --device=all                       the screen is a hidraw device; adb needs raw USB
+#   --device=all                       the screen and the fan lights' controller are hidraw
+#                                      devices; adb needs raw USB
+#   --socket=pulseaudio                lights that pulse to music listen to what the PC plays
+#                                      (lights.music, off by default)
 #   --share=network                    adb's client talks to its server on 127.0.0.1:5037,
 #                                      and the dashboard streams over an adb-forwarded socket
 #   xdg-config/ryuoctl                 one config file shared with the host's `ryuoctl`
@@ -20,6 +23,7 @@ finish-args:
   - --share=ipc
   - --socket=wayland
   - --socket=fallback-x11
+  - --socket=pulseaudio
   - --device=all
   - --share=network
   - --filesystem=xdg-config/ryuoctl:create

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fan lights (`ryuoctl lights enable`, the app's new **Lights** page, `[lights]` in the config): the LEDs on the cooler's fans, driven through the motherboard's ASUS AURA controller. Effects: off, fixed colour (your own, or the screen's label colour), breathing, rainbow, and a colour that follows the CPU or GPU temperature. Any of them can pulse to the music the PC plays. The background service runs them on their own thread, so they keep going while the screen reconnects, and it sets them again after a suspend. Off by default. Tested with controller `0b05:1bed`; four related ones can be tried by naming them in `lights.controller`. This replaces the separate `fan-lights` script.
+- The udev rule now also covers AURA controller `0b05:1bed`, by its exact id. Install the rule again if your distribution doesn't already give you access.
+- The Flatpak asks for sound access (`--socket=pulseaudio`), used only while the lights follow music.
+- Fix: the service now picks up config changes, and reports the screen as disconnected, while it keeps failing to open the screen (no permission, for example). Before, it noticed them only once the screen worked again.
+- New metric `ryuoctl_fan_lights_connected`, and a fan lights line in `ryuoctl status`.
+- Compatibility: ryuoctl 0.3 and older refuse a config that has a `[lights]` section. It is written only once you change a light setting, so update every install that shares the config before you do.
 - The ESP32 sensor firmware from [bamr87/sensor-mesh](https://github.com/bamr87/sensor-mesh) now lives in `firmware/`, with its full history: a portable C payload encoder (host-tested in CI's new `firmware` job) and a PlatformIO skeleton for publishing readings as JSON over MQTT. It is MIT-licensed and built separately; the ryuoctl package, the single-file app and the Flatpak do not include it.
 
 ## 0.3.1 — 2026-12-03

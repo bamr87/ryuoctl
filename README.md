@@ -9,6 +9,7 @@ Control the **ASUS ROG Ryuo IV** cooler's 6.67" AMOLED screen from Linux without
 - **Six widget slots** using any item the screen can render, including the ones ASUS's Info Hub never offers: GPU Power, Memory Utilization, Memory Frequency and disk temperature.
 - **Custom readouts.** Put any number on the screen under your own label, read from a hwmon sensor, a file or a command.
 - **Colours:** static, thermal (labels turn blue, green, yellow or red with temperature) or rainbow.
+- **The fans' lights too.** A fixed colour, breathing, a rainbow or a colour that follows the temperature, and any of them can pulse to your music (`ryuoctl lights enable`). This works through the motherboard's ASUS AURA controller.
 - **Your own media.** ryuoctl converts videos to the panel's native 2240×1080 HEVC format and uploads them. It also handles images, GIFs, playlists and the split-screen layout.
 - **Background service.** A systemd user service keeps the screen fed. It survives unplugging, suspend and cooler reboots, and picks up config edits within a second.
 - **Light while you play.** The service runs at the lowest CPU priority and needs about a millisecond a second. When a game keeps the GPU busy, game mode updates the screen every 2 s instead of every second (`telemetry.game_mode`, `telemetry.game_interval`).
@@ -36,7 +37,7 @@ scripts/build-flatpak.sh            # add --bundle to also write dist/ryuoctl.fl
 
 The first build compiles adb from source and takes a few minutes. Then open **ryuoctl** from the app menu and turn on **Run in the background** on the Status page. The app installs a systemd user unit, `ryuoctl-flatpak.service`, because Game Mode on SteamOS doesn't run desktop autostart entries.
 
-The app has seven places to work:
+The app has eight places to work:
 
 | Page | What it does |
 | --- | --- |
@@ -46,11 +47,12 @@ The app has seven places to work:
 | Widgets | The six widget slots, and custom readouts |
 | Media | Upload images, GIFs and videos (converted to HEVC with a progress bar), edit the playlists, delete files on the cooler |
 | Dashboard | The live dashboard: on/off, frame rate, accent colour |
+| Lights | The fans' LEDs: effect, colour, brightness, music, and which controller to use |
 | Sensors and Telemetry (menu, Ctrl+,) | What was detected, names on the screen, update interval, game mode, GPU and disk to report, memory speed |
 
 The command line is in the Flatpak too: `flatpak run --command=ryuoctl io.github.bamr87.Ryuoctl status`. Inside the sandbox it can only read files in `~/.var/app/io.github.bamr87.Ryuoctl/`, so upload media through the app, or use the standalone `ryuoctl` below.
 
-**Permissions.** The Flatpak asks for raw device access (the screen is a hidraw device and adb needs USB), the network (adb's client and server talk over localhost), `~/.config/ryuoctl` (the shared config), `$XDG_RUNTIME_DIR/ryuoctl` (the service's state), and `~/.config/systemd/user` plus the systemd D-Bus API to manage its service. The last two let the app start any user service, so the Flatpak is not a tight sandbox. Flathub would likely ask for changes before accepting it.
+**Permissions.** The Flatpak asks for raw device access (the screen and the fan lights' controller are hidraw devices, and adb needs USB), sound (lights that follow music listen to what the PC plays; Flatpak has no narrower permission, so this one covers playback and microphones too, and ryuoctl opens it only while **Follow music** is on), the network (adb's client and server talk over localhost), `~/.config/ryuoctl` (the shared config), `$XDG_RUNTIME_DIR/ryuoctl` (the service's state), and `~/.config/systemd/user` plus the systemd D-Bus API to manage its service. The last two let the app start any user service, so the Flatpak is not a tight sandbox. Flathub would likely ask for changes before accepting it.
 
 ### Command line, any distribution, including SteamOS
 
@@ -111,6 +113,30 @@ ryuoctl copies a 16 KB renderer to the cooler's temporary folder and runs it wit
 The layer is shown only while telemetry keeps arriving. If ryuoctl stops, or you run `ryuoctl dash off`, the panel goes back to the ASUS screen and its widgets, which keep running underneath the whole time. To protect the AMOLED from burn-in, the whole layout slowly drifts a few pixels in an orbit, on a black background.
 
 ![Widgets over a custom video, without the dashboard](docs/img/media.png)
+
+## Fan lights
+
+The LEDs on the cooler's fans aren't connected to its USB cable. Their plug goes to an RGB header on the motherboard, so ryuoctl drives them through the board's ASUS AURA controller. This is off until you turn it on:
+
+```bash
+ryuoctl lights enable                    # and `disable`, `status`
+ryuoctl set lights-mode thermal          # off (dark) | static | breathing | rainbow | thermal
+ryuoctl set lights-color "#00E5FF"       # static and breathing; "" = the screen's label colour
+ryuoctl set lights-brightness 60         # percent
+ryuoctl set lights-music on              # pulse to whatever the PC is playing
+ryuoctl set lights-music-style level     # onset (flash on bass hits) | level (follow the loudness)
+```
+
+`ryuoctl set --help` lists the other `lights-` keys, and the `[lights]` section of [`config.example.toml`](config.example.toml) explains each one. The app has them all on its **Lights** page. The background service runs the lights, applies changes as you make them, and keeps them going while the screen reconnects.
+
+**What to expect:**
+
+- All the fans show one colour. They share one channel of the controller, so a rainbow fades through its colours on every fan together instead of travelling round them.
+- Music needs `parec`, from PulseAudio's client tools (it works with PipeWire, and the Flatpak includes it). The sound is measured in memory and never recorded or sent. `ryuoctl lights listen` shows what it hears without touching the lights. It follows all sound, so a game's explosions pulse the lights too.
+- Close OpenRGB while ryuoctl controls the lights. If the fans stay dark after you used it, run `ryuoctl lights disable`, then `enable`.
+- Nothing is saved on the board. `disable` leaves the last colour (or `exit_color`), and a full power-off brings back the board's own lighting.
+
+**Boards.** Tested with the AURA controller `0b05:1bed` on a ROG Crosshair X870E Dark Hero, with the fans on the channel that OpenRGB calls "Aura Mainboard". Four older AURA controllers take the same commands according to OpenRGB's source, but nobody has tried them with ryuoctl, so it won't use one until you name it: `ryuoctl lights status` shows yours, then `ryuoctl set lights-controller 0b05:19af`. If nothing lights up, try another `lights-channel` (0-7), or a higher `lights-leds`. You may also need to copy the last line of the udev rule with your id. Fans on an addressable (ARGB) header aren't supported yet, and neither are boards from other makers; use OpenRGB for those.
 
 ## Your own images and videos
 
@@ -174,11 +200,15 @@ Then add `"Fan Speed Pump"` to `widgets`. `ryuoctl widgets` lists every item ava
 | Widgets vanish for 2 seconds every ~5 minutes | This is the firmware's burn-in protection for the AMOLED, and it is intended. |
 | Windows/Armoury Crate on the same PC | Don't run both. Each one sends its own configuration. |
 | The app says the service is off, but the screen works | An older `ryuoctl` (0.2 or earlier) is running the service. It keeps its state elsewhere. Update it, or switch to the app's service on the Status page. |
+| Fan lights don't change | `ryuoctl lights status` says why. `NO PERMISSION`: install the udev rule again, because older versions didn't cover the lights' controller. Dark or flickering: close OpenRGB, then disable and enable the lights. |
+| `unknown section(s): lights` | An older ryuoctl (0.3 or earlier) shares this config. Update it. |
 | Dashboard doesn't appear | Run `ryuoctl status` and `ryuoctl service logs`. The dashboard needs adb to see the cooler (`adb devices` lists it as `cm16`). ryuoctl retries every 30 seconds. |
 
 ## Safety
 
 ryuoctl sends only commands that have been tested on hardware. It cannot send the firmware-update, rotate or pump commands, and every frame passes through an encoder that cannot produce the malformed frames known to crash the cooler's service.
+
+For the fan lights, ryuoctl sends the AURA controller two commands: "static mode" and "this colour". It has no code for the command that saves lighting to the board.
 
 The cooler's adb is an unauthenticated **root** shell. ryuoctl uses it to push media into `/sdcard/pcMedia/` and, for the dashboard, to copy its renderer to `/data/local/tmp/` and run it. It never remounts or changes the system partition. Leave that partition alone, because there is no recovery path if it breaks.
 
@@ -193,6 +223,7 @@ The screen is a Rockchip RK3562 running Android 13. It talks to the PC as a USB 
 | `proto.py` | Wire format, from FoxPodZ (unmodified) |
 | `device.py` | hidraw discovery and I/O, write pacing, reply matching, an allowlist of resources |
 | `sensors.py` | sysfs/procfs telemetry |
+| `lights.py`, `aura.py` | The fan lights: effects and music, and the AURA controller's two commands |
 | `daemon.py` | The keep-alive service |
 | `media.py` | ffmpeg conversion and adb upload |
 | `dash.py` + `android/RyuoDash.java` | The live dashboard: adb lifecycle on the PC, and the renderer on the cooler (shipped as `assets/ryuoctl-dash.jar`) |

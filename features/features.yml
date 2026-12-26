@@ -215,3 +215,17 @@ features:
   - FR13
   tags:
   - deep-dive
+- id: RYUO-018
+  title: Fan lights
+  description: The cooler's fan LEDs through the motherboard's AURA controller, with fixed, breathing, rainbow
+    and temperature effects that can pulse to music.
+  implemented: true
+  status: shipped
+  surface: cli
+  link: src/ryuoctl/lights.py
+  docs: README.md#fan-lights
+  prd:
+  - FR14
+  - NFR2
+  tests:
+  - tests/test_lights.py

@@ -61,8 +61,8 @@ class App(Adw.Application):
             developer_name="ryuoctl contributors",
             version=__version__,
             comments="Control the screen on the ASUS ROG Ryuo IV liquid cooler: live "
-                     "telemetry, widgets, colours, brightness, your own media and a live "
-                     "dashboard.",
+                     "telemetry, widgets, colours, brightness, your own media, a live "
+                     "dashboard, and the fans' lights.",
             website="https://github.com/bamr87/ryuoctl",
             issue_url="https://github.com/bamr87/ryuoctl/issues",
             copyright="© 2026 ryuoctl contributors",

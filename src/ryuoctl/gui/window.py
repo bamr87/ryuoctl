@@ -21,6 +21,7 @@ from ..cli import UDEV_RULE
 from ..device import Device, find_devices
 from ..sensors import Sensors
 from .common import run_async
+from .page_lights import LightsPage
 from .page_media import MediaPage
 from .page_monitor import MonitorPage
 from .page_screen import DashboardPage, ScreenPage, SensorsPage, WidgetsPage
@@ -52,7 +53,7 @@ def _adb_state(serial: str | None) -> str:
 
 class MainWindow(Adw.ApplicationWindow):
     def __init__(self, **kw):
-        super().__init__(title="ryuoctl", default_width=1080, default_height=860, **kw)
+        super().__init__(title="ryuoctl", default_width=1200, default_height=860, **kw)
         self.set_size_request(360, 480)
         self.store = ConfigStore()
         self.binder = Binder(self.store)
@@ -81,13 +82,14 @@ class MainWindow(Adw.ApplicationWindow):
         self.status = StatusPage(self)
         self.screen = ScreenPage(self.binder)
         self.widgets = WidgetsPage(self.binder, self.sensors)
+        self.lights = LightsPage(self.binder)
         self.media = MediaPage(self.binder)
         self.dash = DashboardPage(self.binder, bool(mediamod.find_adb()))
         self.prefs = Adw.PreferencesDialog(title="Preferences", search_enabled=False)
         self.prefs.add(SensorsPage(self.binder, self.sensors))
         for name, page in (("status", self.status), ("screen", self.screen),
                            ("widgets", self.widgets), ("media", self.media),
-                           ("dashboard", self.dash)):
+                           ("dashboard", self.dash), ("lights", self.lights)):
             stack.add_titled_with_icon(page, name, page.get_title(), page.get_icon_name())
         self.stack = stack
 
@@ -119,7 +121,7 @@ class MainWindow(Adw.ApplicationWindow):
         view.set_content(self.toasts)
         bar = Adw.ViewSwitcherBar(stack=stack)
         view.add_bottom_bar(bar)
-        bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 700sp"))
+        bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 1100sp"))
         bp.add_setter(bar, "reveal", True)
         bp.add_setter(switcher, "visible", False)
         self.add_breakpoint(bp)
@@ -151,7 +153,7 @@ class MainWindow(Adw.ApplicationWindow):
                 self.set_default_size(w, h)
             delay = int(float(os.environ.get("RYUOCTL_GUI_SHOT_DELAY", "4")) * 1000)
             GLib.timeout_add(delay, self._shots, shots, [p for p in os.environ.get(
-                "RYUOCTL_GUI_SHOT_PAGES", "monitor,status,screen,widgets,media,dashboard"
+                "RYUOCTL_GUI_SHOT_PAGES", "monitor,status,screen,widgets,media,dashboard,lights"
             ).split(",") if p])
 
     # ------------------------------------------------------------ screenshots
@@ -255,6 +257,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.status.update_device(dev, self.device_access, self.conn, self.adb)
         self.status.update_service(state, self.svc_status)
         self.dash.update(state)
+        self.lights.update(state)
         self._update_banner(dev, state)
         self._update_monitor(state)
         return True

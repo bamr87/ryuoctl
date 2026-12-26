@@ -56,6 +56,20 @@ class Exporter(unittest.TestCase):
                 self.assertTrue(name.startswith("ryuoctl_"), line)
                 float(line.rsplit(" ", 1)[1])
 
+    def test_fan_lights_are_reported_only_while_enabled(self):
+        name = "ryuoctl_fan_lights_connected"
+        for lights, want in ((None, None), ({"device": None}, 0), ({"device": "/dev/hidraw9"}, 1)):
+            with mock.patch("ryuoctl.runtime.read_state", return_value={"lights": lights}):
+                e = m.Exporter(copy.deepcopy(c.DEFAULTS), "127.0.0.1", 0)
+                try:
+                    body = urllib.request.urlopen(e.url, timeout=10).read().decode()
+                finally:
+                    e.close()
+            if want is None:
+                self.assertNotIn(name, body)
+            else:
+                self.assertIn(f"\n{name} {want}\n", body)
+
 
 class Dashboard(unittest.TestCase):
     def test_committed_dashboard_matches_its_generator(self):

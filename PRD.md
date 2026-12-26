@@ -15,7 +15,7 @@ The ASUS ROG Ryuo IV cooler has a 6.67" AMOLED panel (2240×1080, a small Androi
 
 Goals: everything the ASUS software does for the screen, plus things it can't do (a live dashboard, custom readouts, metrics). Command line first, app optional.
 
-Non-goals: pump or fan curves and ARGB lighting (the motherboard and tools like OpenRGB or liquidctl own those); Windows or macOS; flashing cooler firmware.
+Non-goals: pump or fan curves, addressable (ARGB) headers and lighting beyond the cooler's own fans (the motherboard and tools like OpenRGB or liquidctl own those); Windows or macOS; flashing cooler firmware.
 
 ## 4. Requirements
 
@@ -34,11 +34,12 @@ Non-goals: pump or fan curves and ARGB lighting (the motherboard and tools like 
 - FR11: Display the FoxPodZ protocol attribution required by GPL-3.0 section 7(b) in `ryuoctl about` and the app's About dialog.
 - FR12: Follow a schedule and the session's idle state: lower brightness or turn the screen off during configured night hours and while the session is idle or locked. (planned)
 - FR13: Produce a privacy-safe device report (`ryuoctl report`) and keep a supported-hardware matrix, so owners of other Ryuo IV variants can confirm or request support. (planned)
+- FR14: Control the lights on the cooler's fans through the motherboard's AURA controller: off, fixed, breathing, rainbow and temperature colours, optionally pulsing to music. Off by default, never saved to the board, and automatic only on controllers that were tested.
 
 ### Non-functional
 
 - NFR1: The command line and the service need only the Python 3.11+ standard library: no third-party runtime dependencies.
-- NFR2: Nothing outside the user's home directory is changed, except the optional udev rule, which matches the cooler's exact VID:PID and must never be widened to vendor `0b05` alone (that also matches the motherboard's Aura controller).
+- NFR2: Nothing outside the user's home directory is changed, except the optional udev rule, which matches the cooler's and the tested AURA controller's exact VID:PID and must never be widened to vendor `0b05` alone (that also matches keyboards, mice and other ASUS devices).
 - NFR3: Keep the adb surface minimal and documented, because the cooler's adb is an unauthenticated root shell: media goes only to `/sdcard/pcMedia/`, and the renderer only to `/data/local/tmp/`, from which it is never installed.
 - NFR4: Stay light on the PC and the cooler: a renderer at the default 20 fps uses about 30% of one cooler core, and telemetry runs at about 1 KB/s.
 - NFR5: The metrics exporter listens on loopback by default.
@@ -68,6 +69,7 @@ Every user-facing capability has a stable id in the feature catalog [`features/f
 | [RYUO-015](features/features.yml) | Diagnostics and attribution | shipped | [`src/ryuoctl/cli.py`](src/ryuoctl/cli.py) · `README.md#troubleshooting` | FR10, FR11, NFR6 |
 | [RYUO-016](features/features.yml) | Night schedule and idle-aware screen | planned | [`PRD.md`](PRD.md) | FR12, NFR4 |
 | [RYUO-017](features/features.yml) | Device report and support matrix | planned | [`PRD.md`](PRD.md) | FR13 |
+| [RYUO-018](features/features.yml) | Fan lights | shipped | [`src/ryuoctl/lights.py`](src/ryuoctl/lights.py) · `README.md#fan-lights` | FR14, NFR2 |
 
 **Requirement → feature trace**
 
@@ -86,10 +88,11 @@ Every user-facing capability has a stable id in the feature catalog [`features/f
 | FR8 | RYUO-012, RYUO-013 |
 | FR9 | RYUO-014 |
 | NFR1 | RYUO-014 |
-| NFR2 | RYUO-014 |
+| NFR2 | RYUO-014, RYUO-018 |
 | FR10 | RYUO-015 |
 | FR11 | RYUO-015 |
 | NFR6 | RYUO-015 |
 | FR12 | RYUO-016 |
 | FR13 | RYUO-017 |
+| FR14 | RYUO-018 |
 <!-- features:end -->

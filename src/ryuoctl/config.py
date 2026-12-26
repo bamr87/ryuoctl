@@ -16,13 +16,16 @@ import re
 import tomllib
 from pathlib import Path
 
-from . import proto
+from . import aura, proto
 
 COLOR_MODES = ("static", "thermal", "rainbow")
 THERMAL_SOURCES = ("cpu", "gpu", "max")
 UNITS = ("Celsius", "Fahrenheit")
 LAYOUTS = ("full", "split")
+LIGHT_MODES = ("off", "static", "breathing", "rainbow", "thermal")
+MUSIC_STYLES = ("onset", "level")
 HEX = re.compile(r"^#(?:[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$")
+RGB = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 DEFAULTS: dict = {
     "screen": {
@@ -62,10 +65,35 @@ DEFAULTS: dict = {
         "enabled": False,                 # Prometheus metrics at http://<listen>/metrics
         "listen": "127.0.0.1:9787",       # host:port; keep it on loopback unless you mean it
     },
+    "lights": {                           # the cooler's fan LEDs, on the motherboard's AURA controller
+        "enabled": False,                 # False = ryuoctl never touches them
+        "mode": "rainbow",                # off | static | breathing | rainbow | thermal
+        "color": "",                      # static, breathing; "" = screen.title_color
+        "brightness": 100,                # percent
+        "saturation": 100,                # percent; 0 = white
+        "cycle_seconds": 60.0,            # rainbow: one trip round the colour wheel
+        "breathe_seconds": 6.0,           # breathing: one breath
+        "thermal_source": "max",          # cpu | gpu | max
+        "cool_temp": 40,                  # thermal: blue at this many degrees C and below...
+        "hot_temp": 85,                   # ...red at this many and above
+        "music": False,                   # pulse to whatever the PC is playing
+        "music_style": "onset",           # onset = flash on bass hits | level = VU meter
+        "music_floor": 35,                # percent brightness between hits
+        "music_decay": 0.25,              # seconds for a flash to fade
+        "music_hue_kick": 0.0,            # rainbow: colour step per hit, in turns of the wheel
+        "music_silence": 2.0,             # seconds without sound before the plain effect returns
+        "audio_source": "",               # PulseAudio source; "" = the default output's monitor
+        "fps": 30,                        # colour updates per second while something moves
+        "exit_color": "",                 # colour to leave behind; "" = the last one shown
+        "controller": "auto",             # auto = tested ones only, or a USB id
+        "channel": 0,                     # the controller's effect channel
+        "leds": 1,                        # LEDs on that channel to set
+    },
     # [[readout]] label = "Pump"  source = "hwmon:nct6799/fan2_input"  scale = 1
     "readout": [],
 }
 
+SECTIONS = ("screen", "telemetry", "dash", "metrics", "lights")
 READOUT_SOURCES = ("hwmon:", "file:", "command:")
 
 
@@ -98,13 +126,48 @@ class ConfigError(ValueError):
     pass
 
 
+# [lights] numbers: key -> (lowest, highest, whole numbers only)
+LIGHT_RANGES = {
+    "brightness": (0, 100, True), "saturation": (0, 100, True),
+    "cycle_seconds": (1, 3600, False), "breathe_seconds": (1, 60, False),
+    "cool_temp": (0, 120, False), "hot_temp": (0, 120, False),
+    "music_floor": (0, 100, True), "music_decay": (0.05, 5, False),
+    "music_hue_kick": (0, 0.5, False), "music_silence": (0.5, 60, False),
+    "fps": (5, 60, True),
+    "channel": (0, aura.MAX_CHANNEL, True), "leds": (1, aura.MAX_LEDS, True),
+}
+
+
+def _validate_lights(c: dict) -> None:
+    for key in ("enabled", "music"):
+        if not isinstance(c[key], bool):
+            raise ConfigError(f"lights.{key} must be true or false")
+    for key, allowed in (("mode", LIGHT_MODES), ("thermal_source", THERMAL_SOURCES),
+                         ("music_style", MUSIC_STYLES), ("controller", ("auto",) + aura.FAMILY)):
+        if c[key] not in allowed:
+            raise ConfigError(f"lights.{key} must be one of {allowed}")
+    for key in ("color", "exit_color"):
+        if not isinstance(c[key], str) or (c[key] and not RGB.match(c[key])):
+            raise ConfigError(f"lights.{key} must be #RRGGBB or empty")
+    if not isinstance(c["audio_source"], str):
+        raise ConfigError("lights.audio_source must be a PulseAudio source name or empty")
+    for key, (lo, hi, whole) in LIGHT_RANGES.items():
+        v = c[key]
+        if isinstance(v, bool) or not isinstance(v, int if whole else (int, float)) \
+                or not lo <= v <= hi:
+            raise ConfigError(f"lights.{key} must be {'an integer' if whole else 'a number'} "
+                              f"{lo}-{hi}")
+    if c["cool_temp"] >= c["hot_temp"]:
+        raise ConfigError("lights.cool_temp must be below lights.hot_temp")
+
+
 def validate(cfg: dict) -> dict:
     """Raise ConfigError for anything the device would mis-handle silently."""
     s, t = cfg["screen"], cfg["telemetry"]
     unknown = set(cfg) - set(DEFAULTS)
     if unknown:
         raise ConfigError(f"unknown section(s): {', '.join(sorted(unknown))}")
-    for sec in ("screen", "telemetry", "dash", "metrics"):
+    for sec in SECTIONS:
         bad = set(cfg[sec]) - set(DEFAULTS[sec])
         if bad:
             raise ConfigError(f"unknown key(s) in [{sec}]: {', '.join(sorted(bad))}")
@@ -157,6 +220,7 @@ def validate(cfg: dict) -> dict:
         parse_listen(mt["listen"])
     except ValueError as e:
         raise ConfigError(f"metrics.listen: {e}") from e
+    _validate_lights(cfg["lights"])
     for r in cfg["readout"]:
         if not isinstance(r, dict) or not r.get("label") or not r.get("source"):
             raise ConfigError("each [[readout]] needs a label and a source")
@@ -210,10 +274,10 @@ def _val(v) -> str:
     raise TypeError(f"cannot write {type(v).__name__} to TOML")
 
 
-def dumps(cfg: dict) -> str:
+def dumps(cfg: dict, sections=SECTIONS) -> str:
     lines = ["# ryuoctl configuration. Every key is documented in",
              "# https://github.com/bamr87/ryuoctl/blob/main/config.example.toml", ""]
-    for sec in ("screen", "telemetry", "dash", "metrics"):
+    for sec in sections:
         lines.append(f"[{sec}]")
         for k, v in cfg[sec].items():
             lines.append(f"{k} = {_val(v)}")
@@ -230,8 +294,12 @@ def save(cfg: dict, path: Path | None = None) -> Path:
     path = path or config_path()
     validate(cfg)
     path.parent.mkdir(parents=True, exist_ok=True)
+    # ryuoctl 0.3 and older refuse a file with a section they don't know, and an old
+    # command line may share this file with a newer app. So [lights] is written only
+    # once it says something.
+    sections = [s for s in SECTIONS if s != "lights" or cfg[s] != DEFAULTS[s]]
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(dumps(cfg))
+    tmp.write_text(dumps(cfg, sections))
     os.replace(tmp, path)
     return path
 
