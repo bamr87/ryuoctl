@@ -32,7 +32,7 @@ CI (`.github/workflows/ci.yml`) runs the tests on Python 3.11–3.14, builds the
 - `packaging/`: the udev rule, the systemd unit, the Arch `PKGBUILD` and the Flatpak manifest, metainfo and desktop file.
 - `monitoring/`: the Prometheus + Grafana compose stack, with the dashboard generator `make_dashboard.py`.
 - `scripts/`: the pyz, renderer and Flatpak builds. `install.sh` is the no-root installer.
-- `docs/img/`: README screenshots.
+- `docs/`: the reference ([index](docs/README.md)): commands, configuration, the service, metrics, troubleshooting and architecture. `docs/img/` holds the screenshots.
 
 ## Conventions
 
@@ -41,12 +41,12 @@ CI (`.github/workflows/ci.yml`) runs the tests on Python 3.11–3.14, builds the
 - **`proto.py` is third-party code** taken unmodified from FoxPodZ (see [NOTICE.md](NOTICE.md)). Keep its header and the attribution in `ryuoctl about` and the app's About dialog. That is a GPL-3.0 section 7(b) term.
 - **Hardware safety:**
   - Never widen the udev rule to vendor `0b05` alone, because that also matches the motherboard's Aura controller.
-  - The cooler's adb is an unauthenticated root shell. Media goes only to `/sdcard/pcMedia/`, and the renderer only to `/data/local/tmp/`. Don't add new `adb shell` commands without saying so in the PR and the README.
+  - The cooler's adb is an unauthenticated root shell. Media goes only to `/sdcard/pcMedia/`, and the renderer only to `/data/local/tmp/`. Don't add new adb commands without saying so in the PR and in the README's **Safety** table, which the tests hold.
   - The config frame must fit one 1024-byte HID report (`config.check_fits`).
 - **Renderer:** when `android/RyuoDash.java` changes, rebuild the jar with `scripts/build-dash.sh` and commit both files in the same PR.
 - **Config:** every key is documented in `config.example.toml` and validated in `config.validate()`. Add both together.
 - **Flatpak:** a new sandbox permission (`finish-args`) must be named in the README's **Permissions** paragraph.
-- **Docs:** README-First, README-Last. Read README.md before changing a feature, and update it in the same PR. Add a line to `CHANGELOG.md` for user-visible changes, under the next version heading in the existing `## X.Y.Z — YYYY-MM-DD` style (the changelog is hand-written).
+- **Docs:** README-First, README-Last. Read README.md before changing a feature, and update it in the same PR. README.md stays under 2,000 words, and the detail goes in `docs/`. `tests/test_docs.py` compares the documents with the code: a new command, option, setting, `RYUOCTL_*` variable, metric or adb command needs its line in the same PR. Add a line to `CHANGELOG.md` for user-visible changes, under the next version heading in the existing `## X.Y.Z — YYYY-MM-DD` style (the changelog is hand-written).
 - Don't leave empty exception handlers that hide device errors. Catch the specific exception and log it.
 
 ## Fleet context
@@ -57,6 +57,7 @@ This repo is one of ~40 managed by the [bamr87/bamr87 hub](https://github.com/ba
 
 - **Hand-written `CHANGELOG.md`**, with no release-please yet. Releases are cut by pushing a `v*` tag.
 - **Committed binary**: `src/ryuoctl/assets/ryuoctl-dash.jar` ships from the repo (provenance check in #7).
+- **UPS-DOC-04**: `NOTICE.md` stays at the root. It carries the attribution that the GPL section 7(b) term requires, and the wheel and the single-file app ship it.
 - **Standard-library-only runtime** on purpose, so the single-file app runs on read-only-root distributions like SteamOS.
 
 ## Governance

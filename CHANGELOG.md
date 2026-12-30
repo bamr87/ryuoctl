@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Reference documentation in [`docs/`](docs/README.md): every command and option, every setting, environment variable and metric, how the background service behaves, troubleshooting, and the architecture. The README is shorter, says which install commands work before the first release, and lists every adb command ryuoctl runs on the cooler. `tests/test_docs.py` compares all of it with the code.
 - The ESP32 sensor firmware from [bamr87/sensor-mesh](https://github.com/bamr87/sensor-mesh) now lives in `firmware/`, with its full history: a portable C payload encoder (host-tested in CI's new `firmware` job) and a PlatformIO skeleton for publishing readings as JSON over MQTT. It is MIT-licensed and built separately; the ryuoctl package, the single-file app and the Flatpak do not include it.
 
 ## 0.3.1 — 2026-12-03
