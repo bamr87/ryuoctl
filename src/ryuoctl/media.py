@@ -5,7 +5,8 @@ There is no working upload over HID (PROTOCOL.md section 4, `transport`), so
 files go on with `adb push` into /sdcard/pcMedia/. The cooler's adb is an
 unauthenticated *root* shell; this module only ever runs `adb push` to that one
 directory, plus the read-only `adb get-state` and `adb exec-out screencap`, and
-refuses names with a path in them.
+refuses names with a path in them. dash.py runs more: README.md, "Safety", lists
+every adb command ryuoctl uses, and tests/test_docs.py holds that list.
 
 Videos are re-encoded with ffmpeg to HEVC at the panel's native size, because
 the decoder black-screens H.264 above 1920 px wide (PROTOCOL.md section 7).

@@ -13,6 +13,8 @@ the panel falls back to the ASUS screen.
 The PC sends one JSON object per line over an adb-forwarded local socket:
 the same telemetry the ASUS session gets, plus a "dash" object with names,
 time zone, accent colour, per-thread load and VRAM.
+
+README.md, "Safety", lists every adb command run here. Add a new one there too.
 """
 
 from __future__ import annotations
